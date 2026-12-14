@@ -7,7 +7,7 @@ import { useUser } from '@/lib/UserContext';
 import { getGrade, schoolConfig } from '@/lib/theme';
 import {
   ChevronLeft, Plus, Trash2, BookOpen, FileText,
-  Lock, Unlock, Printer, TrendingUp, Loader2, Save,
+  Lock, Unlock, Printer, TrendingUp, Loader2, Save, Pencil, Scale,
 } from 'lucide-react';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -88,6 +88,29 @@ function getToken() {
 }
 const API = process.env.NEXT_PUBLIC_API_URL;
 
+/** TEST is shown to staff as "Class Score". */
+const typeLabel = (t: 'TEST' | 'EXAM') => (t === 'TEST' ? 'Class Score' : 'Exam');
+
+/**
+ * Default weights: class score side = 50%, exam side = 50%, split evenly within each side.
+ * If only one side has assessments, it carries 100%.
+ */
+function autoWeights(items: Assessment[]): Record<string, number> {
+  const tests = items.filter((a) => a.type === 'TEST');
+  const exams = items.filter((a) => a.type === 'EXAM');
+  const out: Record<string, number> = {};
+  const split = (group: Assessment[], total: number) => {
+    if (group.length === 0) return;
+    const share = Math.floor((total / group.length) * 100) / 100;
+    group.forEach((a, i) => {
+      out[a.id] = i === group.length - 1 ? Math.round((total - share * (group.length - 1)) * 100) / 100 : share;
+    });
+  };
+  if (tests.length && exams.length) { split(tests, 50); split(exams, 50); }
+  else split(tests.length ? tests : exams, 100);
+  return out;
+}
+
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function ClassResultsDetail({ classId, initialTermId }: { classId: string; initialTermId: string }) {
@@ -116,6 +139,7 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
 
   const [addAssessmentOpen, setAddAssessmentOpen] = useState(false);
   const [scoreModalAssessment, setScoreModalAssessment] = useState<Assessment | null>(null);
+  const [editAssessment, setEditAssessment] = useState<Assessment | null>(null);
 
   const [resultData, setResultData] = useState<TermResultData | null>(null);
   // components[subjectId][assessmentId] = weight
@@ -168,16 +192,14 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
       setResultData(data);
       setIsPublished(data.isPublished);
       setClassName(data.className ?? '');
-      // Restore saved component weights from config
-      if (data.config?.components) {
-        const built: Record<string, Record<string, number>> = {};
-        for (const comp of data.config.components) {
-          const sid = comp.assessment.subject.id;
-          if (!built[sid]) built[sid] = {};
-          built[sid][comp.assessmentId] = comp.weight;
-        }
-        setComponents(built);
+      // Restore saved component weights from config (subjects without config get 50/50 defaults below)
+      const built: Record<string, Record<string, number>> = {};
+      for (const comp of data.config?.components ?? []) {
+        const sid = comp.assessment.subject.id;
+        if (!built[sid]) built[sid] = {};
+        built[sid][comp.assessmentId] = comp.weight;
       }
+      setComponents(built);
     } catch {}
   }, [classId, selectedTermId]);
 
@@ -190,8 +212,31 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
     bySubject[a.subject.id].items.push(a);
   });
 
-  const handleDeleteAssessment = async (id: string) => {
-    if (!confirm('Delete this assessment? Cannot be undone.')) return;
+  // Subjects with no saved weights default to 50% class score / 50% exam
+  useEffect(() => {
+    if (assessments.length === 0) return;
+    setComponents((prev) => {
+      const groups: Record<string, Assessment[]> = {};
+      assessments.forEach((a) => { (groups[a.subject.id] ??= []).push(a); });
+      let changed = false;
+      const next = { ...prev };
+      for (const [sid, items] of Object.entries(groups)) {
+        const existing = prev[sid];
+        // drop weights for assessments that no longer exist
+        const valid = existing ? Object.fromEntries(Object.entries(existing).filter(([aid]) => items.some((a) => a.id === aid))) : {};
+        if (Object.keys(valid).length === 0) { next[sid] = autoWeights(items); changed = true; }
+        else if (existing && Object.keys(valid).length !== Object.keys(existing).length) { next[sid] = valid; changed = true; }
+      }
+      return changed ? next : prev;
+    });
+  }, [assessments, resultData]);
+
+  const handleDeleteAssessment = async (a: Assessment) => {
+    const msg = a._count.scores > 0
+      ? `Delete "${a.name}" and its ${a._count.scores} entered score(s)? This cannot be undone.`
+      : `Delete "${a.name}"? This cannot be undone.`;
+    if (!confirm(msg)) return;
+    const id = a.id;
     const token = getToken();
     const res = await fetch(`${API}/results/assessments/${id}`, {
       method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
@@ -199,6 +244,7 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
     const data = await res.json();
     if (!res.ok) { alert(data.message); return; }
     fetchAssessments();
+    fetchResults();
   };
 
   const handleGenerate = async () => {
@@ -296,6 +342,12 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
               ? <Button variant="ghost" size="sm" onClick={handleUnpublish}><Unlock size={14} className="mr-1" />Unpublish</Button>
               : <Button variant="primary" size="sm" onClick={handlePublish}><Lock size={14} className="mr-1" />Publish</Button>
           )}
+          {canGenerate && selectedTerm && /third|3rd|term\s*3|\b3\b/i.test(selectedTerm.name) && (
+            <Link href="/promotions"
+              className="inline-flex items-center gap-1 rounded-xl border border-teal-200 bg-teal-50 px-3 py-1.5 text-sm font-medium text-teal-700 hover:bg-teal-100">
+              <TrendingUp size={14} />Promotions
+            </Link>
+          )}
           {activeTab === 'results' && resultData && resultData.students.length > 0 && (
             <Button variant="ghost" size="sm" onClick={handlePrintAll}>
               <Printer size={14} className="mr-1" />Print All
@@ -326,6 +378,7 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
           editableSubjectIds={editableSubjectIds}
           onAdd={() => setAddAssessmentOpen(true)}
           onDelete={handleDeleteAssessment}
+          onEdit={setEditAssessment}
           onEnterScores={setScoreModalAssessment}
         />
       )}
@@ -356,6 +409,15 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
         />
       )}
 
+      {editAssessment && (
+        <EditAssessmentModal
+          assessment={editAssessment} subjects={subjects}
+          editableSubjectIds={editableSubjectIds}
+          onClose={() => setEditAssessment(null)}
+          onSaved={() => { setEditAssessment(null); fetchAssessments(); fetchResults(); }}
+        />
+      )}
+
       {scoreModalAssessment && (
         <ScoreEntryModal
           assessment={scoreModalAssessment}
@@ -369,11 +431,11 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
 
 // ─── Assessments Tab ──────────────────────────────────────────────────────────
 
-function AssessmentsTab({ bySubject, loading, isPublished, studentCount, userRole, editableSubjectIds, onAdd, onDelete, onEnterScores }: {
+function AssessmentsTab({ bySubject, loading, isPublished, studentCount, userRole, editableSubjectIds, onAdd, onDelete, onEdit, onEnterScores }: {
   bySubject: Record<string, { subject: Subject; items: Assessment[] }>;
   loading: boolean; isPublished: boolean; studentCount: number; userRole: string;
   editableSubjectIds: string[] | null;
-  onAdd: () => void; onDelete: (id: string) => void; onEnterScores: (a: Assessment) => void;
+  onAdd: () => void; onDelete: (a: Assessment) => void; onEdit: (a: Assessment) => void; onEnterScores: (a: Assessment) => void;
 }) {
   // Can add/edit anything: admin or class teacher (editableSubjectIds === null)
   // Subject teacher: can add/enter scores only for their subjects
@@ -436,7 +498,7 @@ function AssessmentsTab({ bySubject, loading, isPublished, studentCount, userRol
                           {isOnline && <Badge variant="info">Online exam</Badge>}
                         </div>
                         <p className="text-xs text-gray-500">
-                          {a.type} · Over {a.totalMark}
+                          {typeLabel(a.type)} · Over {a.totalMark}
                           {a.date && ` · ${new Date(a.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`}
                           {' · '}{a._count.scores}/{studentCount} scores entered
                           {isOnline && ' · Synced from student portal'}
@@ -448,9 +510,19 @@ function AssessmentsTab({ bySubject, loading, isPublished, studentCount, userRol
                         <Button variant="ghost" size="sm" onClick={() => onEnterScores(a)}>
                           {isOnline ? 'View Scores' : a._count.scores > 0 ? 'View Scores' : 'Enter Scores'}
                         </Button>
+                        <button
+                          onClick={() => onEdit(a)}
+                          title="Edit assessment"
+                          aria-label="Edit assessment"
+                          className="p-1.5 rounded-lg text-gray-400 hover:text-primary-600 hover:bg-primary-50 transition-colors"
+                        >
+                          <Pencil size={14} />
+                        </button>
                         {!isOnline && (
                           <button
-                            onClick={() => onDelete(a.id)}
+                            onClick={() => onDelete(a)}
+                            title="Delete assessment"
+                            aria-label="Delete assessment"
                             className="p-1.5 rounded-lg text-gray-400 hover:text-danger-600 hover:bg-danger-50 transition-colors"
                           >
                             <Trash2 size={14} />
@@ -488,13 +560,20 @@ function GenerateTab({ bySubject, components, setComponents, isPublished, onGene
     </div>
   );
 
+  // Selecting/deselecting re-balances that subject to 50% class score / 50% exam
   const toggle = (subjectId: string, assessmentId: string, checked: boolean) => {
     setComponents((prev) => {
-      const sub = { ...(prev[subjectId] ?? {}) };
-      if (checked) sub[assessmentId] = 0;
-      else delete sub[assessmentId];
-      return { ...prev, [subjectId]: sub };
+      const selected = new Set(Object.keys(prev[subjectId] ?? {}));
+      if (checked) selected.add(assessmentId); else selected.delete(assessmentId);
+      const items = (bySubject[subjectId]?.items ?? []).filter((a) => selected.has(a.id));
+      return { ...prev, [subjectId]: autoWeights(items) };
     });
+  };
+
+  const applyAll5050 = () => {
+    const next: Record<string, Record<string, number>> = {};
+    for (const { subject, items } of subjects) next[subject.id] = autoWeights(items);
+    setComponents(next);
   };
 
   const setWeight = (subjectId: string, assessmentId: string, val: string) => {
@@ -509,10 +588,19 @@ function GenerateTab({ bySubject, components, setComponents, isPublished, onGene
       {isPublished && <Alert type="warning" message="Results are published. Unpublish first to regenerate." />}
 
       <div className="bg-blue-50 border border-blue-100 rounded-2xl p-4 text-sm text-blue-800">
-        <strong>How it works:</strong> Select which assessments contribute to each subject&apos;s final score.
-        Assign weights (%) — they must sum to <strong>100</strong> per subject.
-        Each score is scaled proportionally then totalled out of 100.
+        <strong>How it works:</strong> Each subject is scored out of 100 —{' '}
+        <strong>50% Class Score</strong> and <strong>50% Examination</strong>. Selected assessments are
+        weighted automatically (e.g. two class scores = 25% each). You can still adjust a weight manually;
+        weights must sum to <strong>100</strong> per subject.
       </div>
+
+      {!isPublished && (
+        <div className="flex justify-end">
+          <Button variant="ghost" size="sm" onClick={applyAll5050}>
+            <Scale size={14} className="mr-1" />Reset all to 50% Class Score / 50% Exam
+          </Button>
+        </div>
+      )}
 
       {subjects.map(({ subject, items }) => {
         const subComp = components[subject.id] ?? {};
@@ -542,12 +630,12 @@ function GenerateTab({ bySubject, components, setComponents, isPublished, onGene
                     <div className="flex-1">
                       <p className="text-sm font-medium text-gray-900">{a.name}</p>
                       <p className="text-xs text-gray-500">
-                        {a.type} · Over {a.totalMark} · {a._count.scores} scores entered
+                        {typeLabel(a.type)} · Over {a.totalMark} · {a._count.scores} scores entered
                       </p>
                     </div>
                     {checked && (
                       <div className="flex items-center gap-1">
-                        <input type="number" min="0" max="100" step="1"
+                        <input type="number" min="0" max="100" step="any"
                           value={subComp[a.id] || ''}
                           disabled={isPublished}
                           onChange={(e) => setWeight(subject.id, a.id, e.target.value)}
@@ -727,7 +815,7 @@ function AddAssessmentModal({ classId, termId, subjects, editableSubjectIds, onC
   const visibleSubjects = editableSubjectIds === null
     ? subjects
     : subjects.filter((s) => editableSubjectIds.includes(s.id));
-  const [form, setForm] = useState({ name: '', type: 'TEST', date: '', totalMark: '', subjectId: '' });
+  const [form, setForm] = useState({ name: 'Class Score', type: 'TEST', date: '', totalMark: '', subjectId: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -765,7 +853,7 @@ function AddAssessmentModal({ classId, termId, subjects, editableSubjectIds, onC
           <label className="block text-sm font-medium text-gray-700 mb-1">Assessment Name *</label>
           <input type="text"
             className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-400"
-            placeholder="e.g. Class Test 1, End of Term Exam"
+            placeholder="e.g. Class Score, End of Term Exam"
             value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required
           />
         </div>
@@ -774,9 +862,16 @@ function AddAssessmentModal({ classId, termId, subjects, editableSubjectIds, onC
             <label className="block text-sm font-medium text-gray-700 mb-1">Type *</label>
             <select
               className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-400"
-              value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}
+              value={form.type}
+              onChange={(e) => {
+                const type = e.target.value;
+                // keep the default name in step with the type unless the user typed their own
+                const defaults = ['', 'Class Score', 'End of Term Exam'];
+                const name = defaults.includes(form.name) ? (type === 'TEST' ? 'Class Score' : 'End of Term Exam') : form.name;
+                setForm({ ...form, type, name });
+              }}
             >
-              <option value="TEST">Test</option>
+              <option value="TEST">Class Score</option>
               <option value="EXAM">Exam</option>
             </select>
           </div>
@@ -800,6 +895,112 @@ function AddAssessmentModal({ classId, termId, subjects, editableSubjectIds, onC
           <Button variant="ghost" type="button" onClick={onClose}>Cancel</Button>
           <Button variant="primary" type="submit" disabled={saving}>
             {saving ? <Loader2 size={14} className="animate-spin mr-1" /> : <Plus size={14} className="mr-1" />}Add
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ─── Edit Assessment Modal ────────────────────────────────────────────────────
+
+function EditAssessmentModal({ assessment, subjects, editableSubjectIds, onClose, onSaved }: {
+  assessment: Assessment; subjects: Subject[];
+  editableSubjectIds: string[] | null;
+  onClose: () => void; onSaved: () => void;
+}) {
+  const isOnline = Boolean(assessment.onlineExamId);
+  const visibleSubjects = (editableSubjectIds === null
+    ? subjects
+    : subjects.filter((s) => editableSubjectIds.includes(s.id)));
+  // make sure the current subject is always selectable
+  const subjectOptions = visibleSubjects.some((s) => s.id === assessment.subject.id)
+    ? visibleSubjects
+    : [assessment.subject, ...visibleSubjects];
+  const [form, setForm] = useState({
+    name: assessment.name,
+    type: assessment.type as string,
+    date: assessment.date ? assessment.date.split('T')[0] : '',
+    totalMark: String(assessment.totalMark),
+    subjectId: assessment.subject.id,
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.name.trim()) { setError('Name is required'); return; }
+    setSaving(true); setError('');
+    const body: Record<string, unknown> = { name: form.name, date: form.date || null };
+    if (!isOnline) {
+      body.type = form.type;
+      body.totalMark = form.totalMark;
+      body.subjectId = form.subjectId;
+    }
+    const token = getToken();
+    const res = await fetch(`${API}/results/assessments/${assessment.id}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    setSaving(false);
+    if (!res.ok) { setError(data.message); return; }
+    onSaved();
+  };
+
+  const inputCls = 'w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-400 disabled:bg-gray-50 disabled:text-gray-500';
+
+  return (
+    <Modal isOpen={true} title="Edit Assessment" onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && <Alert type="error" message={error} />}
+        {isOnline && (
+          <p className="text-xs text-primary-800 bg-primary-50 border border-primary-100 rounded-xl p-3">
+            Linked to an online exam — only the name and date can be changed here.
+          </p>
+        )}
+        {!isOnline && assessment._count.scores > 0 && (
+          <p className="text-xs text-gray-500">
+            {assessment._count.scores} score(s) already entered. Total mark can&apos;t go below the highest score.
+          </p>
+        )}
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Subject *</label>
+          <select className={inputCls} value={form.subjectId} disabled={isOnline}
+            onChange={(e) => setForm({ ...form, subjectId: e.target.value })}>
+            {subjectOptions.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Assessment Name *</label>
+          <input type="text" className={inputCls} value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Type *</label>
+            <select className={inputCls} value={form.type} disabled={isOnline}
+              onChange={(e) => setForm({ ...form, type: e.target.value })}>
+              <option value="TEST">Class Score</option>
+              <option value="EXAM">Exam</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Total Mark *</label>
+            <input type="number" min="1" step="0.5" className={inputCls} value={form.totalMark} disabled={isOnline}
+              onChange={(e) => setForm({ ...form, totalMark: e.target.value })} required />
+          </div>
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Date (optional)</label>
+          <input type="date" className={inputCls} value={form.date}
+            onChange={(e) => setForm({ ...form, date: e.target.value })} />
+        </div>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="ghost" type="button" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" disabled={saving}>
+            {saving ? <Loader2 size={14} className="animate-spin mr-1" /> : <Save size={14} className="mr-1" />}Save Changes
           </Button>
         </div>
       </form>

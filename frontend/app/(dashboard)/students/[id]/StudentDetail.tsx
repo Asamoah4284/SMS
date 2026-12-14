@@ -1245,13 +1245,13 @@ function ResultsTab({
                       <div className="rounded-lg bg-gray-50 px-2 py-2 border border-gray-100">
                         <p className="text-[10px] uppercase tracking-wide text-gray-400 mb-0.5">Class</p>
                         <p className="font-semibold text-gray-800 tabular-nums">
-                          {r.classScore ?? '—'}<span className="text-gray-400 font-normal">/30</span>
+                          {r.classScore ?? '—'}<span className="text-gray-400 font-normal">/50</span>
                         </p>
                       </div>
                       <div className="rounded-lg bg-gray-50 px-2 py-2 border border-gray-100">
                         <p className="text-[10px] uppercase tracking-wide text-gray-400 mb-0.5">Exam</p>
                         <p className="font-semibold text-gray-800 tabular-nums">
-                          {r.examScore ?? '—'}<span className="text-gray-400 font-normal">/70</span>
+                          {r.examScore ?? '—'}<span className="text-gray-400 font-normal">/50</span>
                         </p>
                       </div>
                       <div className="rounded-lg bg-gray-50 px-2 py-2 border border-gray-100">
@@ -1280,11 +1280,11 @@ function ResultsTab({
                     <span className="text-sm font-semibold text-gray-900 min-w-0 break-words">{r.subject.name}</span>
                     <span className="text-xs text-gray-500 tabular-nums">
                       <span className="font-medium text-gray-700">{r.classScore ?? '—'}</span>
-                      <span className="text-gray-400">/30</span>
+                      <span className="text-gray-400">/50</span>
                     </span>
                     <span className="text-xs text-gray-500 tabular-nums">
                       <span className="font-medium text-gray-700">{r.examScore ?? '—'}</span>
-                      <span className="text-gray-400">/70</span>
+                      <span className="text-gray-400">/50</span>
                     </span>
                     <span className="text-sm font-bold text-gray-900 tabular-nums">
                       {r.totalScore !== null ? `${r.totalScore}%` : '—'}

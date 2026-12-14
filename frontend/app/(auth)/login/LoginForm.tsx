@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Alert, Button, Input, PasswordInput } from '@/components/ui';
@@ -12,6 +12,14 @@ export default function LoginForm() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const router = useRouter();
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('reset') === 'success') {
+      setNotice('Password reset successfully. Sign in with your new password.');
+    }
+  }, []);
+
   const invalidCreds = error.toLowerCase().includes('invalid credentials');
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -63,6 +71,9 @@ export default function LoginForm() {
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+      {notice && !error && (
+        <Alert type="success" message={notice} dismissible onDismiss={() => setNotice('')} />
+      )}
       {error && (
         <Alert
           type="error"

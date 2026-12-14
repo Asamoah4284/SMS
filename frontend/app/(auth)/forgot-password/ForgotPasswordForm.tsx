@@ -36,7 +36,7 @@ export default function ForgotPasswordForm() {
       const data = await res.json();
 
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to send OTP');
+        throw new Error(data.error || data.errors?.[0]?.msg || 'Failed to send OTP');
       }
 
       setOtpSent(true);

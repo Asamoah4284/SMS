@@ -2,12 +2,20 @@
 
 import { useEffect, useState } from 'react';
 import { Alert, Badge, Button } from '@/components/ui';
-import { ArrowUpCircle, CheckCircle2, Loader2 } from 'lucide-react';
+import { ArrowUpCircle, CheckCircle2, Loader2, Wand2 } from 'lucide-react';
 
 type ClassItem = { id: string; name: string; level: string; classNumber: number; _count?: { students: number } };
 type Student = { id: string; studentId: string; firstName: string; lastName: string };
 type Action = 'PROMOTE' | 'REPEAT' | 'WITHDRAW';
-type Decision = { studentId: string; action: Action; targetClassId?: string; note?: string };
+type Suggestion = { action: Action | null; average: number | null; reason: string };
+type TermRef = { id: string; name: string; year: number } | null;
+type PromotionContext = { currentTerm: TermRef; isThirdTerm: boolean; resultsTerm: TermRef; passMark: number };
+type PlanRow = { id: string; studentId: string; name: string; average: number | null };
+type PlanEntry = {
+  classId: string; className: string; target: { id: string; name: string } | null;
+  promote: PlanRow[]; repeat: PlanRow[]; leave: PlanRow[]; skipped: string | null;
+};
+type AutoResult = { summary: { resultsTerm: string | null; promote: number; repeat: number; leave: number }; plan: PlanEntry[] };
 
 const API = process.env.NEXT_PUBLIC_API_URL;
 
@@ -22,6 +30,12 @@ export default function PromotionsClientPage() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [draftId, setDraftId] = useState('');
+  const [suggestions, setSuggestions] = useState<Record<string, Suggestion>>({});
+  const [alreadyPromotedCount, setAlreadyPromotedCount] = useState(0);
+  const [ctx, setCtx] = useState<PromotionContext | null>(null);
+  const [autoPreview, setAutoPreview] = useState<AutoResult | null>(null);
+  const [graduateTopClass, setGraduateTopClass] = useState(false);
+  const [autoBusy, setAutoBusy] = useState(false);
 
   const auth = () => ({ Authorization: `Bearer ${localStorage.getItem('accessToken')}` });
 
@@ -33,7 +47,44 @@ export default function PromotionsClientPage() {
         setClasses(data.classes || []);
       })
       .catch((err) => setError(err.message));
+    fetch(`${API}/promotions/context`, { headers: auth() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => data && setCtx(data))
+      .catch(() => {});
   }, []);
+
+  const loadClasses = async () => {
+    const res = await fetch(`${API}/promotions/classes`, { headers: auth() });
+    const data = await res.json();
+    if (res.ok) setClasses(data.classes || []);
+  };
+
+  const runAuto = async (dryRun: boolean) => {
+    setError(''); setMessage('');
+    if (!dryRun && !confirm('Run auto-promotion for ALL classes now? Student classes and IDs will be updated.')) return;
+    setAutoBusy(true);
+    try {
+      const res = await fetch(`${API}/promotions/auto`, {
+        method: 'POST',
+        headers: { ...auth(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun, graduateTopClass }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Auto-promotion failed');
+      if (dryRun) {
+        setAutoPreview(data);
+      } else {
+        setAutoPreview(null);
+        setMessage(`Auto-promotion complete: ${data.summary.promote} promoted, ${data.summary.repeat} repeating${data.summary.leave ? `, ${data.summary.leave} completed` : ''}.`);
+        await loadClasses();
+        if (sourceClassId) await loadRoster(sourceClassId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Auto-promotion failed');
+    } finally {
+      setAutoBusy(false);
+    }
+  };
 
   const loadRoster = async (classId: string) => {
     setSourceClassId(classId);
@@ -50,9 +101,16 @@ export default function PromotionsClientPage() {
       setStudents(data.students || []);
       setTargetClassId(data.suggestedTarget?.id || '');
       setDraftId(data.draft?.id || '');
+      setSuggestions(data.suggestions || {});
+      setAlreadyPromotedCount(data.alreadyPromotedCount || 0);
       const saved: Record<string, Action> = {};
       for (const decision of data.draft?.decisions || []) saved[decision.studentId] = decision.action;
-      setDecisions(Object.fromEntries((data.students || []).map((student: Student) => [student.id, saved[student.id] || 'PROMOTE'])));
+      const sug: Record<string, Suggestion> = data.suggestions || {};
+      // Saved draft wins; otherwise pre-fill from Third Term results (pass → promote, fail → repeat)
+      setDecisions(Object.fromEntries((data.students || []).map((student: Student) => [
+        student.id,
+        saved[student.id] || sug[student.id]?.action || 'PROMOTE',
+      ])));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load roster');
     } finally {
@@ -122,8 +180,71 @@ export default function PromotionsClientPage() {
           <ArrowUpCircle className="w-7 h-7 text-teal-600" />
           <h1 className="text-2xl font-bold text-gray-900">Student Promotions</h1>
         </div>
-        <p className="text-sm text-gray-500 mt-1">Prepare recommendations by class, then let an administrator finalize them.</p>
+        <p className="text-sm text-gray-500 mt-1">Promotions are done after Third Term. Decisions are pre-filled from Third Term results (average of {ctx?.passMark ?? 50}% or above = promote).</p>
       </div>
+
+      {ctx && !ctx.isThirdTerm && (
+        <Alert
+          type="info"
+          message={`The current term is ${ctx.currentTerm ? `${ctx.currentTerm.name} ${ctx.currentTerm.year}` : 'not set'}. Promotions normally happen after Third Term results are generated.`}
+        />
+      )}
+
+      {isAdmin && (
+        <section className="bg-white rounded-2xl border border-gray-200 p-5 space-y-4">
+          <div className="flex items-start gap-3">
+            <Wand2 className="w-5 h-5 text-teal-600 mt-0.5" />
+            <div>
+              <h2 className="font-semibold text-gray-900">Auto-promotion (all classes)</h2>
+              <p className="text-sm text-gray-500">
+                Moves every student up one class using {ctx?.resultsTerm ? `${ctx.resultsTerm.name} ${ctx.resultsTerm.year}` : 'Third Term'} results.
+                Students below the pass mark (or marked &quot;Repeat&quot; on the Results page) stay in their class.
+                Classes already promoted this cycle are skipped.
+              </p>
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-sm text-gray-700">
+            <input type="checkbox" checked={graduateTopClass} onChange={(e) => { setGraduateTopClass(e.target.checked); setAutoPreview(null); }} />
+            Top class has completed school (mark them as left)
+          </label>
+          <div className="flex flex-wrap gap-3">
+            <Button variant="secondary" onClick={() => runAuto(true)} disabled={autoBusy || (ctx !== null && !ctx.isThirdTerm)}>
+              {autoBusy && !autoPreview ? 'Checking...' : 'Preview auto-promotion'}
+            </Button>
+            {autoPreview && (
+              <Button onClick={() => runAuto(false)} disabled={autoBusy || autoPreview.summary.promote + autoPreview.summary.repeat + autoPreview.summary.leave === 0}>
+                {autoBusy ? 'Promoting...' : `Promote now (${autoPreview.summary.promote} students)`}
+              </Button>
+            )}
+          </div>
+          {autoPreview && (
+            <div className="overflow-x-auto border rounded-xl">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 text-left">
+                  <tr><th className="p-3">Class</th><th className="p-3">Moves to</th><th className="p-3">Promote</th><th className="p-3">Repeat</th><th className="p-3">Notes</th></tr>
+                </thead>
+                <tbody>
+                  {autoPreview.plan.map((p) => (
+                    <tr key={p.classId} className="border-t align-top">
+                      <td className="p-3 font-medium">{p.className}</td>
+                      <td className="p-3 text-gray-600">{p.target?.name ?? (p.leave.length ? 'Completed school' : '—')}</td>
+                      <td className="p-3">{p.promote.length || (p.leave.length ? p.leave.length : '—')}</td>
+                      <td className="p-3">
+                        {p.repeat.length ? (
+                          <span title={p.repeat.map((r) => `${r.name} (${r.average ?? '—'})`).join(', ')}>
+                            {p.repeat.length}: {p.repeat.map((r) => r.name).join(', ')}
+                          </span>
+                        ) : '—'}
+                      </td>
+                      <td className="p-3 text-gray-500">{p.skipped ?? ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {error && <Alert type="error" message={error} onDismiss={() => setError('')} />}
       {message && <Alert type="success" message={message} onDismiss={() => setMessage('')} />}
@@ -150,14 +271,24 @@ export default function PromotionsClientPage() {
               {selectedTarget && <span className="text-xs text-gray-500">Suggested automatically from class order; you can change it.</span>}
             </label>
 
+            {alreadyPromotedCount > 0 && (
+              <p className="text-xs text-gray-500">{alreadyPromotedCount} student(s) were just promoted into this class and are not listed.</p>
+            )}
             <div className="overflow-x-auto border rounded-xl">
               <table className="w-full text-sm">
-                <thead className="bg-gray-50 text-left"><tr><th className="p-3">Student</th><th className="p-3">Current ID</th><th className="p-3">Decision</th></tr></thead>
+                <thead className="bg-gray-50 text-left"><tr><th className="p-3">Student</th><th className="p-3">Current ID</th><th className="p-3">3rd Term Avg</th><th className="p-3">Decision</th></tr></thead>
                 <tbody>
                   {students.map((student) => (
                     <tr key={student.id} className="border-t">
                       <td className="p-3 font-medium">{student.firstName} {student.lastName}</td>
                       <td className="p-3 text-gray-500">{student.studentId}</td>
+                      <td className="p-3">
+                        {suggestions[student.id]?.average != null ? (
+                          <span className={suggestions[student.id].action === 'REPEAT' ? 'text-danger-600 font-medium' : 'text-success-700 font-medium'}>
+                            {suggestions[student.id].average!.toFixed(1)}%
+                          </span>
+                        ) : <span className="text-gray-400 text-xs">No results</span>}
+                      </td>
                       <td className="p-3">
                         <select className="rounded-lg border-gray-300 p-2" value={decisions[student.id] || 'PROMOTE'} onChange={(event) => setAction(student.id, event.target.value as Action)}>
                           <option value="PROMOTE">Promote</option>

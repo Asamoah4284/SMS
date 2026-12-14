@@ -23,6 +23,32 @@ function gesGrade(score) {
   return { grade: 'F9', remark: 'Fail' };
 }
 
+/**
+ * Can this user create/edit/delete assessments (and their scores) for the class+subject?
+ * Admin: always. Teacher: class teacher of the class, or subject teacher for that subject in the class.
+ */
+async function canManageAssessment(user, classId, subjectId) {
+  if (user.role === 'ADMIN') return true;
+  if (user.role !== 'TEACHER') return false;
+  const teacher = await prisma.teacher.findUnique({
+    where: { userId: user.id },
+    include: { classTeacherOf: { select: { id: true } } },
+  });
+  if (!teacher) return false;
+  if (teacher.classTeacherOf?.id === classId) return true;
+  if (!subjectId) return false;
+  const st = await prisma.subjectTeacher.findFirst({ where: { teacherId: teacher.id, classId, subjectId } });
+  return Boolean(st);
+}
+
+async function isResultPublished(classId, termId) {
+  const tr = await prisma.termResult.findUnique({
+    where: { classId_termId: { classId, termId } },
+    select: { isPublished: true },
+  });
+  return Boolean(tr?.isPublished);
+}
+
 /** Standard ranking: ties share rank, next rank skips (1,2,2,4) */
 function assignPositions(items, scoreKey) {
   const sorted = [...items].sort((a, b) => b[scoreKey] - a[scoreKey]);
@@ -69,9 +95,12 @@ router.get('/assessments', async (req, res) => {
     // Teachers can only view their own class
     if (req.user.role === 'TEACHER') {
       const teacher = await prisma.teacher.findFirst({
-        where: { userId: req.user.id, classTeacherOf: { id: classId } },
+        where: {
+          userId: req.user.id,
+          OR: [{ classTeacherOf: { id: classId } }, { subjectTeachers: { some: { classId } } }],
+        },
       });
-      if (!teacher) return res.status(403).json({ message: 'You can only view your own class' });
+      if (!teacher) return res.status(403).json({ message: 'You can only view classes you teach' });
     }
 
     await ensureOnlineExamsSyncedForClass(classId, termId);
@@ -111,20 +140,24 @@ router.post('/assessments', async (req, res) => {
       return res.status(400).json({ message: 'type must be TEST or EXAM' });
     }
 
-    // Teachers can only add to their own class
-    if (req.user.role === 'TEACHER') {
-      const teacher = await prisma.teacher.findFirst({
-        where: { userId: req.user.id, classTeacherOf: { id: classId } },
-      });
-      if (!teacher) return res.status(403).json({ message: 'You can only create assessments for your own class' });
+    // Teachers: class teacher of this class, or subject teacher for this subject
+    if (!(await canManageAssessment(req.user, classId, subjectId))) {
+      return res.status(403).json({ message: 'You can only create assessments for classes/subjects you teach' });
+    }
+    if (await isResultPublished(classId, termId)) {
+      return res.status(400).json({ message: 'Results for this class are published. Unpublish first to add assessments.' });
+    }
+    const mark = parseFloat(totalMark);
+    if (!Number.isFinite(mark) || mark <= 0) {
+      return res.status(400).json({ message: 'totalMark must be a positive number' });
     }
 
     const assessment = await prisma.assessment.create({
       data: {
-        name,
+        name: String(name).trim(),
         type,
         date: date ? new Date(date) : null,
-        totalMark: parseFloat(totalMark),
+        totalMark: mark,
         classId,
         subjectId,
         termId,
@@ -141,36 +174,81 @@ router.post('/assessments', async (req, res) => {
 });
 
 // ─── PUT /results/assessments/:id ─────────────────────────────────────────────
-// Update assessment metadata; blocks totalMark change if scores already entered
+// Edit assessment: name, type (TEST = class score / EXAM), date, totalMark, subject.
+// totalMark can be lowered only if no existing score is above the new mark.
 router.put('/assessments/:id', async (req, res) => {
   try {
     if (req.user.role === 'PARENT') return res.status(403).json({ message: 'Access denied' });
 
     const existing = await prisma.assessment.findUnique({
       where: { id: req.params.id },
-      include: { _count: { select: { scores: true } } },
+      include: { scores: { select: { score: true } } },
     });
     if (!existing) return res.status(404).json({ message: 'Assessment not found' });
 
-    const { name, type, date, totalMark } = req.body;
+    if (!(await canManageAssessment(req.user, existing.classId, existing.subjectId))) {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+    if (await isResultPublished(existing.classId, existing.termId)) {
+      return res.status(400).json({ message: 'Results for this class are published. Unpublish first to edit assessments.' });
+    }
 
-    if (totalMark !== undefined && parseFloat(totalMark) !== existing.totalMark) {
-      if (existing._count.scores > 0) {
+    const { name, type, date, totalMark, subjectId } = req.body;
+
+    if (type !== undefined && !['TEST', 'EXAM'].includes(type)) {
+      return res.status(400).json({ message: 'type must be TEST (class score) or EXAM' });
+    }
+    if (name !== undefined && !String(name).trim()) {
+      return res.status(400).json({ message: 'name cannot be empty' });
+    }
+
+    let newMark;
+    if (totalMark !== undefined && totalMark !== '') {
+      newMark = parseFloat(totalMark);
+      if (!Number.isFinite(newMark) || newMark <= 0) {
+        return res.status(400).json({ message: 'totalMark must be a positive number' });
+      }
+      const maxScore = existing.scores.reduce((m, s) => (s.score != null && s.score > m ? s.score : m), 0);
+      if (newMark < maxScore) {
         return res.status(400).json({
-          message: 'Cannot change total mark after scores have been entered. Delete all scores first.',
+          message: `Cannot set total mark to ${newMark}: a student already scored ${maxScore}. Fix that score first.`,
         });
       }
     }
 
-    const updated = await prisma.assessment.update({
-      where: { id: req.params.id },
-      data: {
-        ...(name !== undefined && { name }),
-        ...(type !== undefined && { type }),
-        date: date !== undefined ? (date ? new Date(date) : null) : undefined,
-        ...(totalMark !== undefined && { totalMark: parseFloat(totalMark) }),
-      },
-      include: { subject: { select: { id: true, name: true, code: true } } },
+    const changingSubject = subjectId !== undefined && subjectId && subjectId !== existing.subjectId;
+
+    // Online-exam-linked assessments: only the display name/date may change
+    if (existing.onlineExamId) {
+      const changingMark = newMark !== undefined && newMark !== existing.totalMark;
+      const changingType = type !== undefined && type !== existing.type;
+      if (changingMark || changingType || changingSubject) {
+        return res.status(400).json({
+          message: 'This assessment is linked to an online exam. Edit the online exam to change its type, subject or total mark.',
+        });
+      }
+    }
+
+    if (changingSubject && !(await canManageAssessment(req.user, existing.classId, subjectId))) {
+      return res.status(403).json({ message: 'You cannot move this assessment to a subject you do not teach' });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      // Moving to another subject invalidates its saved generation weights
+      if (changingSubject) {
+        await tx.termResultComponent.deleteMany({ where: { assessmentId: existing.id } });
+      }
+      return tx.assessment.update({
+        where: { id: existing.id },
+        data: {
+          ...(name !== undefined && { name: String(name).trim() }),
+          ...(type !== undefined && { type }),
+          date: date !== undefined ? (date ? new Date(date) : null) : undefined,
+          ...(newMark !== undefined && { totalMark: newMark }),
+          ...(changingSubject && { subjectId }),
+        },
+        include: { subject: { select: { id: true, name: true, code: true } } },
+      });
     });
 
     res.json({ message: 'Assessment updated', assessment: updated });
@@ -181,29 +259,31 @@ router.put('/assessments/:id', async (req, res) => {
 });
 
 // ─── DELETE /results/assessments/:id ──────────────────────────────────────────
+// Deletes the assessment together with its scores and any saved weight config.
 router.delete('/assessments/:id', async (req, res) => {
   try {
     if (req.user.role === 'PARENT') return res.status(403).json({ message: 'Access denied' });
 
-    const existing = await prisma.assessment.findUnique({
-      where: { id: req.params.id },
-      include: { _count: { select: { scores: true } } },
-    });
+    const existing = await prisma.assessment.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json({ message: 'Assessment not found' });
 
-    if (existing._count.scores > 0) {
-      return res.status(400).json({
-        message: 'Cannot delete assessment with existing scores. Remove scores first.',
-      });
+    if (!(await canManageAssessment(req.user, existing.classId, existing.subjectId))) {
+      return res.status(403).json({ message: 'Access denied' });
     }
-
+    if (await isResultPublished(existing.classId, existing.termId)) {
+      return res.status(400).json({ message: 'Results for this class are published. Unpublish first to delete assessments.' });
+    }
     if (existing.onlineExamId) {
       return res.status(400).json({
-        message: 'This assessment is linked to an online exam and cannot be deleted.',
+        message: 'This assessment is linked to an online exam. Delete the online exam instead.',
       });
     }
 
-    await prisma.assessment.delete({ where: { id: req.params.id } });
+    await prisma.$transaction([
+      prisma.termResultComponent.deleteMany({ where: { assessmentId: existing.id } }),
+      prisma.assessmentScore.deleteMany({ where: { assessmentId: existing.id } }),
+      prisma.assessment.delete({ where: { id: existing.id } }),
+    ]);
     res.json({ message: 'Assessment deleted' });
   } catch (err) {
     console.error('DELETE /results/assessments/:id', err);
@@ -225,12 +305,9 @@ router.get('/assessments/:id/scores', async (req, res) => {
     });
     if (!assessment) return res.status(404).json({ message: 'Assessment not found' });
 
-    // Teachers: only their class
-    if (req.user.role === 'TEACHER') {
-      const teacher = await prisma.teacher.findFirst({
-        where: { userId: req.user.id, classTeacherOf: { id: assessment.classId } },
-      });
-      if (!teacher) return res.status(403).json({ message: 'Access denied' });
+    // Teachers: class teacher, or subject teacher of this subject
+    if (req.user.role === 'TEACHER' && !(await canManageAssessment(req.user, assessment.classId, assessment.subjectId))) {
+      return res.status(403).json({ message: 'Access denied' });
     }
 
     const scoreMap = {};
@@ -281,12 +358,12 @@ router.post('/assessments/:id/scores', async (req, res) => {
       });
     }
 
-    // Teachers: only their class
-    if (req.user.role === 'TEACHER') {
-      const teacher = await prisma.teacher.findFirst({
-        where: { userId: req.user.id, classTeacherOf: { id: assessment.classId } },
-      });
-      if (!teacher) return res.status(403).json({ message: 'Access denied' });
+    // Teachers: class teacher, or subject teacher of this subject
+    if (!(await canManageAssessment(req.user, assessment.classId, assessment.subjectId))) {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+    if (await isResultPublished(assessment.classId, assessment.termId)) {
+      return res.status(400).json({ message: 'Results for this class are published. Unpublish first to change scores.' });
     }
 
     const { scores } = req.body;

@@ -448,57 +448,93 @@ router.post(
 );
 
 // ─────────────────────────────────────────────────────────────────
-// POST /auth/forgot-password
-// Request OTP for password reset
+// PASSWORD RESET (forgot-password → verify-otp → reset-password)
 // ─────────────────────────────────────────────────────────────────
 
+const OTP_TTL_MINUTES = 10;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_RESEND_COOLDOWN_SECONDS = 60;
+
+/** All the ways a Ghana phone may be stored: as typed, 0XXXXXXXXX, +233XXXXXXXXX, 233XXXXXXXXX. */
+function phoneVariants(raw) {
+  const typed = String(raw ?? '').trim();
+  const set = new Set([typed]);
+  if (isValidPhoneGH(typed)) {
+    const e164 = formatPhoneE164(typed);
+    if (e164) {
+      set.add(e164);
+      set.add(e164.slice(1));
+      set.add(`0${e164.slice(4)}`);
+    }
+  }
+  return [...set].filter(Boolean);
+}
+
+/** Find a user by phone regardless of the format it was typed or stored in. */
+async function findUserByAnyPhone(raw) {
+  return prisma.user.findFirst({ where: { phone: { in: phoneVariants(raw) } } });
+}
+
+const phoneRule = body('phone').custom((value) => {
+  if (!isValidPhoneGH(String(value ?? ''))) {
+    throw new Error('Enter a valid Ghana phone number, e.g. 0241234567');
+  }
+  return true;
+});
+
+// POST /auth/forgot-password — send a reset code by SMS
 router.post(
   '/forgot-password',
-  [
-    body('phone')
-      .custom((value) => {
-        if (!isValidPhoneGH(value)) {
-          throw new Error('Invalid Ghana phone number');
-        }
-        return true;
-      }),
-  ],
+  [phoneRule],
   handleValidationErrors,
   async (req, res) => {
     try {
-      const { phone } = req.body;
-
-      // Verify user exists
-      const user = await prisma.user.findUnique({
-        where: { phone },
-      });
+      const user = await findUserByAnyPhone(req.body.phone);
 
       if (!user) {
-        return res.status(404).json({ error: 'User not found' });
+        return res.status(404).json({ error: 'No account found with this phone number' });
+      }
+      if (!user.isActive) {
+        return res.status(403).json({ error: 'This account is inactive. Please contact the school admin.' });
       }
 
-      // Generate OTP
-      const otp = generateOTP();
-      const expiresAt = getOTPExpiry(10);
+      // OTPs are always keyed on the phone exactly as stored on the user
+      const phone = user.phone;
 
-      // Save OTP
-      await prisma.oTPLog.create({
-        data: {
-          phone,
-          code: otp,
-          expiresAt,
-        },
+      // Cooldown: avoid SMS spam / cost
+      const latest = await prisma.oTPLog.findFirst({
+        where: { phone },
+        orderBy: { createdAt: 'desc' },
       });
+      if (latest) {
+        const secondsSince = (Date.now() - latest.createdAt.getTime()) / 1000;
+        if (secondsSince < OTP_RESEND_COOLDOWN_SECONDS) {
+          const wait = Math.ceil(OTP_RESEND_COOLDOWN_SECONDS - secondsSince);
+          return res.status(429).json({ error: `Please wait ${wait}s before requesting another code`, retryAfter: wait });
+        }
+      }
 
-      // Send OTP via SMS
-      const e164Phone = formatPhoneE164(phone);
-      const smsText = `[${process.env.SCHOOL_ABBREVIATION || 'DASE'}] Your OTP: ${otp}\nValid for 10 minutes`;
+      const otp = generateOTP();
+      const smsText = `[${process.env.SCHOOL_ABBREVIATION || 'DASE'}] Your password reset code is ${otp}. Valid for ${OTP_TTL_MINUTES} minutes. Do not share it.`;
 
-      await sendSMS(e164Phone, smsText);
+      try {
+        await sendSMS(formatPhoneE164(phone) || phone, smsText);
+      } catch (smsError) {
+        console.error('Forgot password SMS failed:', smsError.message);
+        return res.status(502).json({ error: 'Could not send the SMS right now. Please try again shortly or contact the school admin.' });
+      }
+
+      // Only one live code per phone: a new code replaces older ones
+      await prisma.$transaction([
+        prisma.oTPLog.deleteMany({ where: { phone } }),
+        prisma.oTPLog.create({ data: { phone, code: otp, expiresAt: getOTPExpiry(OTP_TTL_MINUTES) } }),
+      ]);
 
       res.json({
-        message: 'OTP sent to your phone',
+        message: 'Reset code sent to your phone',
         phone: '****' + phone.slice(-4),
+        expiresInMinutes: OTP_TTL_MINUTES,
+        resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
       });
     } catch (error) {
       console.error('Forgot password error:', error);
@@ -507,143 +543,108 @@ router.post(
   }
 );
 
-// ─────────────────────────────────────────────────────────────────
-// POST /auth/verify-otp
-// Verify OTP and get temporary token for password reset
-// ─────────────────────────────────────────────────────────────────
-
+// POST /auth/verify-otp — check the code, return a short-lived reset token
 router.post(
   '/verify-otp',
   [
-    body('phone').custom((value) => {
-      if (!isValidPhoneGH(value)) {
-        throw new Error('Invalid Ghana phone number');
-      }
-      return true;
-    }),
-    body('otp')
-      .isLength({ min: 6, max: 6 })
-      .withMessage('OTP must be 6 digits'),
+    phoneRule,
+    body('otp').matches(/^\d{6}$/).withMessage('Code must be 6 digits'),
   ],
   handleValidationErrors,
   async (req, res) => {
     try {
-      const { phone, otp } = req.body;
+      const user = await findUserByAnyPhone(req.body.phone);
+      if (!user) return res.status(400).json({ error: 'Invalid or expired code' });
 
-      // Find valid OTP
       const otpRecord = await prisma.oTPLog.findFirst({
-        where: {
-          phone,
-          code: otp,
-          expiresAt: {
-            gt: new Date(),
-          },
-        },
+        where: { phone: user.phone, expiresAt: { gt: new Date() } },
         orderBy: { createdAt: 'desc' },
       });
 
       if (!otpRecord) {
-        return res.status(400).json({ error: 'Invalid or expired OTP' });
+        return res.status(400).json({ error: 'Code expired. Please request a new one.' });
+      }
+      if (otpRecord.attempted >= OTP_MAX_ATTEMPTS) {
+        return res.status(429).json({ error: 'Too many wrong attempts. Please request a new code.' });
       }
 
-      // Increment attempts
-      await prisma.oTPLog.update({
-        where: { id: otpRecord.id },
-        data: { attempted: { increment: 1 } },
-      });
+      if (otpRecord.code !== String(req.body.otp)) {
+        const updated = await prisma.oTPLog.update({
+          where: { id: otpRecord.id },
+          data: { attempted: { increment: 1 } },
+        });
+        const left = Math.max(0, OTP_MAX_ATTEMPTS - updated.attempted);
+        return res.status(400).json({
+          error: left > 0 ? `Incorrect code. ${left} attempt${left === 1 ? '' : 's'} left.` : 'Too many wrong attempts. Please request a new code.',
+        });
+      }
 
-      // Generate temp token
+      // Code is single-use
+      await prisma.oTPLog.deleteMany({ where: { phone: user.phone } });
+
       const tempToken = jwt.sign(
-        { phone, resetPassword: true },
+        { userId: user.id, phone: user.phone, resetPassword: true },
         process.env.JWT_SECRET,
-        { expiresIn: '5m' }
+        { expiresIn: '10m' }
       );
 
-      res.json({
-        message: 'OTP verified',
-        tempToken,
-      });
+      res.json({ message: 'Code verified', tempToken });
     } catch (error) {
       console.error('Verify OTP error:', error);
-      res.status(500).json({ error: 'Failed to verify OTP' });
+      res.status(500).json({ error: 'Failed to verify code' });
     }
   }
 );
 
-// ─────────────────────────────────────────────────────────────────
-// POST /auth/reset-password
-// Reset password using temporary token from OTP verification
-// ─────────────────────────────────────────────────────────────────
-
+// POST /auth/reset-password — set the new password with the reset token
 router.post(
   '/reset-password',
   [
-    body('tempToken').notEmpty().withMessage('Temp token is required'),
-    body('phone').custom((value) => {
-      if (!isValidPhoneGH(value)) {
-        throw new Error('Invalid Ghana phone number');
+    body('tempToken').notEmpty().withMessage('Reset token is required'),
+    body('password').custom((value) => {
+      if (!isStrongPassword(String(value ?? ''))) {
+        throw new Error('Password must be at least 8 chars with uppercase, lowercase, and digit');
       }
       return true;
     }),
-    body('password')
-      .custom((value) => {
-        if (!isStrongPassword(value)) {
-          throw new Error(
-            'Password must be at least 8 chars with uppercase, lowercase, and digit'
-          );
-        }
-        return true;
-      }),
     body('confirmPassword').custom((value, { req }) => {
-      if (value !== req.body.password) {
-        throw new Error('Passwords do not match');
-      }
+      if (value !== req.body.password) throw new Error('Passwords do not match');
       return true;
     }),
   ],
   handleValidationErrors,
   async (req, res) => {
     try {
-      const { tempToken, phone, password } = req.body;
-
-      // Verify temp token
       let decoded;
       try {
-        decoded = jwt.verify(tempToken, process.env.JWT_SECRET);
+        decoded = jwt.verify(req.body.tempToken, process.env.JWT_SECRET);
       } catch {
-        return res.status(401).json({ error: 'Invalid or expired token' });
+        return res.status(401).json({ error: 'Reset session expired. Please start again.' });
+      }
+      if (!decoded?.resetPassword || !decoded.userId) {
+        return res.status(401).json({ error: 'Invalid reset token' });
       }
 
-      if (decoded.phone !== phone || !decoded.resetPassword) {
-        return res.status(401).json({ error: 'Invalid token' });
+      const user = await prisma.user.findUnique({ where: { id: decoded.userId } });
+      if (!user || user.phone !== decoded.phone) {
+        return res.status(401).json({ error: 'Invalid reset token' });
+      }
+      // Token is single-use: once the password changed after the token was issued, reject it
+      if (decoded.iat && user.updatedAt.getTime() > decoded.iat * 1000 + 1000) {
+        return res.status(401).json({ error: 'This reset link was already used. Please start again.' });
       }
 
-      // Find and update user
-      const user = await prisma.user.findUnique({
-        where: { phone },
-      });
-
-      if (!user) {
-        return res.status(404).json({ error: 'User not found' });
-      }
-
-      // Hash new password
-      const hashedPassword = await bcrypt.hash(password, 10);
-
-      // Update password
+      const hashedPassword = await bcrypt.hash(req.body.password, 10);
       await prisma.user.update({
         where: { id: user.id },
-        data: { password: hashedPassword },
+        data: {
+          password: hashedPassword,
+          mustChangePassword: false,
+          refreshToken: null, // sign out other sessions
+        },
       });
 
-      // Clear OTP records
-      await prisma.oTPLog.deleteMany({
-        where: { phone },
-      });
-
-      res.json({
-        message: 'Password reset successfully',
-      });
+      res.json({ message: 'Password reset successfully' });
     } catch (error) {
       console.error('Reset password error:', error);
       res.status(500).json({ error: 'Failed to reset password' });
