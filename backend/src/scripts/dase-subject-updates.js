@@ -19,7 +19,7 @@ const prisma = new PrismaClient();
 const APPLY = process.argv.includes('--apply');
 const FORCE = process.argv.includes('--force');
 
-const REMOVE_PATTERNS = [/^mos(a|ia|ai)ic$/i, /^r\.?\s*m\.?\s*e\.?$/i, /^religious\s*(and|&)\s*moral\s*education$/i];
+const REMOVE_PATTERNS = [/^mos(aic|iac)$/i, /^r\.?\s*m\.?\s*e\.?$/i, /^religious\s*(and|&)\s*moral\s*education$/i];
 
 const KG_LEVELS = ['KG_1', 'KG_2'];
 const KG_SUBJECTS = [
