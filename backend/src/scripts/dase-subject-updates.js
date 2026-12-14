@@ -2,6 +2,7 @@
  * DASE subject updates (Dec 2026):
  *  1. Remove "Mosaic" and "RME" subjects.
  *  2. Add KG 1 & KG 2 subjects: Numeracy, Our World Our People, Literacy, Creative Arts, Handwriting.
+ *  3. Rename "Test 1" class assessments to "Class Score".
  *
  * Dry run (default — prints what would change, changes nothing):
  *   node src/scripts/dase-subject-updates.js
@@ -18,14 +19,14 @@ const prisma = new PrismaClient();
 const APPLY = process.argv.includes('--apply');
 const FORCE = process.argv.includes('--force');
 
-const REMOVE_PATTERNS = [/^mosaic$/i, /^rme$/i, /^r\.?m\.?e\.?$/i, /^religious\s*(and|&)\s*moral\s*education$/i];
+const REMOVE_PATTERNS = [/^mos(a|ia|ai)ic$/i, /^r\.?\s*m\.?\s*e\.?$/i, /^religious\s*(and|&)\s*moral\s*education$/i];
 
 const KG_LEVELS = ['KG_1', 'KG_2'];
 const KG_SUBJECTS = [
   { name: 'Numeracy', code: 'NUM', aliases: [] },
   { name: 'Our World Our People', code: 'OWOP', aliases: ['OWOP', 'Our World and Our People', 'Our World, Our People'] },
   { name: 'Literacy', code: 'LIT', aliases: [] },
-  { name: 'Creative Arts', code: 'ART', aliases: ['Creative Art', 'Creative Acts'] },
+  { name: 'Creative Arts', code: 'ART', aliases: ['Creative Art', 'Creative Acts', 'Creative Arts & Design', 'Creative Arts and Design'] },
   { name: 'Handwriting', code: 'HW', aliases: ['Hand Writing'] },
 ];
 
@@ -112,12 +113,23 @@ async function addKgSubjects(allSubjects) {
   }
 }
 
+async function renameTestAssessments() {
+  const rows = await prisma.assessment.findMany({
+    where: { type: 'TEST', name: { in: ['Test 1', 'Test1', 'Class Test 1', 'TEST 1', 'test 1'] } },
+    select: { id: true, name: true },
+  });
+  if (rows.length === 0) { log('No "Test 1" assessments to rename.'); return; }
+  log(`Rename ${rows.length} "Test 1" assessment(s) to "Class Score"`);
+  if (APPLY) await prisma.assessment.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { name: 'Class Score' } });
+}
+
 async function main() {
   console.log(APPLY ? '=== APPLYING CHANGES ===' : '=== DRY RUN (use --apply to make changes) ===');
   const allSubjects = await prisma.subject.findMany({ orderBy: { name: 'asc' } });
   console.log('Current subjects:', allSubjects.map((s) => s.name).join(', ') || '(none)');
   await removeSubjects(allSubjects);
   await addKgSubjects(allSubjects.filter((s) => !REMOVE_PATTERNS.some((re) => re.test(s.name.trim()))));
+  await renameTestAssessments();
   console.log('Done.');
 }
 

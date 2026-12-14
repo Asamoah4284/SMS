@@ -225,7 +225,7 @@ async function fetchQuickNotesForUser(userId, role, ctx) {
           select: { isPublished: true },
         }),
         prisma.attendance.count({
-          where: { classId, termId: currentTermId, date: ctx.today },
+          where: { student: { classId }, termId: currentTermId, date: ctx.today },
         }),
       ]);
       if (termResult && !termResult.isPublished) {
