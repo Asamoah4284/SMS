@@ -140,7 +140,7 @@ router.get('/assessments', async (req, res) => {
         // count only scores of students currently in this class (moved students would inflate e.g. 27/20)
         _count: { select: { scores: { where: { student: { classId, isActive: true } } } } },
       },
-      orderBy: [{ subject: { name: 'asc' } }, { type: 'desc' }, { createdAt: 'asc' }],
+      orderBy: [{ subject: { name: 'asc' } }, { type: 'asc' }, { createdAt: 'asc' }],
     });
 
     // Get student count for the class
