@@ -233,9 +233,11 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
   }, [assessments, resultData]);
 
   const handleDeleteAssessment = async (a: Assessment) => {
-    const msg = a._count.scores > 0
+    const lastOfType = assessments.filter((x) => x.subject.id === a.subject.id && x.type === a.type).length === 1;
+    const msg = (a._count.scores > 0
       ? `Delete "${a.name}" and its ${a._count.scores} entered score(s)? This cannot be undone.`
-      : `Delete "${a.name}"? This cannot be undone.`;
+      : `Delete "${a.name}"? This cannot be undone.`)
+      + (lastOfType ? `\n\nEvery subject keeps one ${typeLabel(a.type)}, so a blank one will be added back.` : '');
     if (!confirm(msg)) return;
     const id = a.id;
     const token = getToken();

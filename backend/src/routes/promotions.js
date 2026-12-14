@@ -91,12 +91,12 @@ router.get('/classes', authorize('ADMIN', 'TEACHER'), async (req, res) => {
     const where = req.user.role === 'ADMIN'
       ? {}
       : { classTeacher: { userId: req.user.id } };
-    const classes = await prisma.class.findMany({
-      where,
-      select: { id: true, name: true, level: true, classNumber: true, _count: { select: { students: true } } },
-      orderBy: { classNumber: 'asc' },
-    });
-    res.json({ classes });
+    const select = { id: true, name: true, level: true, classNumber: true, _count: { select: { students: { where: { isActive: true } } } } };
+    const [classes, allClasses] = await Promise.all([
+      prisma.class.findMany({ where, select, orderBy: { classNumber: 'asc' } }), // classes you can promote FROM
+      prisma.class.findMany({ select, orderBy: { classNumber: 'asc' } }), // every class, for "promote TO"
+    ]);
+    res.json({ classes, allClasses });
   } catch (error) {
     console.error('GET /promotions/classes', error);
     res.status(500).json({ message: 'Failed to load promotion classes' });

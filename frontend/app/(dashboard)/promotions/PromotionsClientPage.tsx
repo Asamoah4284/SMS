@@ -21,6 +21,9 @@ const API = process.env.NEXT_PUBLIC_API_URL;
 
 export default function PromotionsClientPage() {
   const [classes, setClasses] = useState<ClassItem[]>([]);
+  const [allClasses, setAllClasses] = useState<ClassItem[]>([]);
+  // per-student destination override (empty = use the class-wide destination)
+  const [studentTargets, setStudentTargets] = useState<Record<string, string>>({});
   const [sourceClassId, setSourceClassId] = useState('');
   const [targetClassId, setTargetClassId] = useState('');
   const [students, setStudents] = useState<Student[]>([]);
@@ -45,6 +48,7 @@ export default function PromotionsClientPage() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.message || 'Failed to load classes');
         setClasses(data.classes || []);
+        setAllClasses(data.allClasses || data.classes || []);
       })
       .catch((err) => setError(err.message));
     fetch(`${API}/promotions/context`, { headers: auth() })
@@ -56,7 +60,7 @@ export default function PromotionsClientPage() {
   const loadClasses = async () => {
     const res = await fetch(`${API}/promotions/classes`, { headers: auth() });
     const data = await res.json();
-    if (res.ok) setClasses(data.classes || []);
+    if (res.ok) { setClasses(data.classes || []); setAllClasses(data.allClasses || data.classes || []); }
   };
 
   const runAuto = async (dryRun: boolean) => {
@@ -104,7 +108,14 @@ export default function PromotionsClientPage() {
       setSuggestions(data.suggestions || {});
       setAlreadyPromotedCount(data.alreadyPromotedCount || 0);
       const saved: Record<string, Action> = {};
-      for (const decision of data.draft?.decisions || []) saved[decision.studentId] = decision.action;
+      const savedTargets: Record<string, string> = {};
+      for (const decision of data.draft?.decisions || []) {
+        saved[decision.studentId] = decision.action;
+        if (decision.action === 'PROMOTE' && decision.targetClassId && decision.targetClassId !== data.suggestedTarget?.id) {
+          savedTargets[decision.studentId] = decision.targetClassId;
+        }
+      }
+      setStudentTargets(savedTargets);
       const sug: Record<string, Suggestion> = data.suggestions || {};
       // Saved draft wins; otherwise pre-fill from Third Term results (pass → promote, fail → repeat)
       setDecisions(Object.fromEntries((data.students || []).map((student: Student) => [
@@ -125,7 +136,7 @@ export default function PromotionsClientPage() {
     setError('');
     setMessage('');
     if (!sourceClassId || !students.length) return setError('Select a class with active students.');
-    if (students.some((student) => decisions[student.id] === 'PROMOTE' && !targetClassId)) {
+    if (students.some((student) => decisions[student.id] === 'PROMOTE' && !(studentTargets[student.id] || targetClassId))) {
       return setError('Choose a destination class for promoted students.');
     }
     setSaving(true);
@@ -138,7 +149,7 @@ export default function PromotionsClientPage() {
           decisions: students.map((student) => ({
             studentId: student.id,
             action: decisions[student.id] || 'PROMOTE',
-            targetClassId: decisions[student.id] === 'PROMOTE' ? targetClassId : undefined,
+            targetClassId: decisions[student.id] === 'PROMOTE' ? (studentTargets[student.id] || targetClassId) : undefined,
           })),
         }),
       });
@@ -171,7 +182,27 @@ export default function PromotionsClientPage() {
   };
 
   const isAdmin = typeof window !== 'undefined' && JSON.parse(localStorage.getItem('user') || '{}').role === 'ADMIN';
-  const selectedTarget = classes.find((item) => item.id === targetClassId);
+  const selectedTarget = allClasses.find((item) => item.id === targetClassId);
+  const destinations = allClasses.filter((item) => item.id !== sourceClassId);
+
+  /** One dropdown per student: "Promote to <class>", "Repeat", "Withdraw" */
+  const decisionValue = (studentId: string) => {
+    const action = decisions[studentId] || 'PROMOTE';
+    return action === 'PROMOTE' ? `PROMOTE:${studentTargets[studentId] || targetClassId}` : action;
+  };
+  const onDecisionChange = (studentId: string, value: string) => {
+    if (value.startsWith('PROMOTE:')) {
+      const cid = value.slice('PROMOTE:'.length);
+      setAction(studentId, 'PROMOTE');
+      setStudentTargets((cur) => {
+        const next = { ...cur };
+        if (!cid || cid === targetClassId) delete next[studentId]; else next[studentId] = cid;
+        return next;
+      });
+    } else {
+      setAction(studentId, value as Action);
+    }
+  };
 
   return (
     <main className="p-4 md:p-8 max-w-6xl mx-auto space-y-6">
@@ -266,7 +297,7 @@ export default function PromotionsClientPage() {
               Suggested destination class
               <select className="mt-1 w-full rounded-lg border-gray-300 p-3" value={targetClassId} onChange={(event) => setTargetClassId(event.target.value)}>
                 <option value="">No destination</option>
-                {classes.filter((item) => item.id !== sourceClassId).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                {destinations.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select>
               {selectedTarget && <span className="text-xs text-gray-500">Suggested automatically from class order; you can change it.</span>}
             </label>
@@ -290,8 +321,11 @@ export default function PromotionsClientPage() {
                         ) : <span className="text-gray-400 text-xs">No results</span>}
                       </td>
                       <td className="p-3">
-                        <select className="rounded-lg border-gray-300 p-2" value={decisions[student.id] || 'PROMOTE'} onChange={(event) => setAction(student.id, event.target.value as Action)}>
-                          <option value="PROMOTE">Promote</option>
+                        <select className="rounded-lg border-gray-300 p-2" value={decisionValue(student.id)} onChange={(event) => onDecisionChange(student.id, event.target.value)}>
+                          {!targetClassId && <option value="PROMOTE:">Promote (choose class)</option>}
+                          {destinations.map((item) => (
+                            <option key={item.id} value={`PROMOTE:${item.id}`}>Promote to {item.name}</option>
+                          ))}
                           <option value="REPEAT">Repeat current class</option>
                           <option value="WITHDRAW">Withdraw / left school</option>
                         </select>

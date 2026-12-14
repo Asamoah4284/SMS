@@ -49,6 +49,33 @@ async function isResultPublished(classId, termId) {
   return Boolean(tr?.isPublished);
 }
 
+/**
+ * Every subject taught in the class gets a "Class Score" (TEST) and an "Exams" (EXAM)
+ * entry for the term automatically, so teachers only enter marks.
+ * Only fills a missing type; never touches published results.
+ */
+const DEFAULT_ASSESSMENTS = [
+  { type: 'TEST', name: 'Class Score', totalMark: 50 },
+  { type: 'EXAM', name: 'Exams', totalMark: 100 },
+];
+async function ensureDefaultAssessments(classId, termId, userId) {
+  if (await isResultPublished(classId, termId)) return;
+  const [links, existing] = await Promise.all([
+    prisma.subjectTeacher.findMany({ where: { classId }, select: { subjectId: true }, distinct: ['subjectId'] }),
+    prisma.assessment.findMany({ where: { classId, termId }, select: { subjectId: true, type: true } }),
+  ]);
+  const have = new Set(existing.map((a) => `${a.subjectId}:${a.type}`));
+  const toCreate = [];
+  for (const { subjectId } of links) {
+    for (const d of DEFAULT_ASSESSMENTS) {
+      if (!have.has(`${subjectId}:${d.type}`)) {
+        toCreate.push({ ...d, classId, termId, subjectId, createdById: userId });
+      }
+    }
+  }
+  if (toCreate.length) await prisma.assessment.createMany({ data: toCreate });
+}
+
 /** Standard ranking: ties share rank, next rank skips (1,2,2,4) */
 function assignPositions(items, scoreKey) {
   const sorted = [...items].sort((a, b) => b[scoreKey] - a[scoreKey]);
@@ -104,6 +131,7 @@ router.get('/assessments', async (req, res) => {
     }
 
     await ensureOnlineExamsSyncedForClass(classId, termId);
+    await ensureDefaultAssessments(classId, termId, req.user.id);
 
     const assessments = await prisma.assessment.findMany({
       where: { classId, termId },
