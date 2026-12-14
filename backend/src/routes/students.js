@@ -15,7 +15,7 @@ const {
   resolvePrimaryGuardian,
   resolveSecondaryGuardian,
 } = require('../utils/studentGuardian');
-const { syncStudentGuardians } = require('../services/parentAccount');
+const { syncStudentGuardians, phonesMatch } = require('../services/parentAccount');
 const {
   notifyStudentEnrolled,
   notifyStudentDeleted,
@@ -477,6 +477,32 @@ router.put('/:id', authorize('ADMIN', 'TEACHER'), async (req, res) => {
     const normParent2Phone =
       parent2Phone !== undefined ? normalisePhone(parent2Phone) || parent2Phone || null : undefined;
 
+    // Guardian 1 linked to a parent account:
+    //  - same phone, new name → rename the parent account (siblings see it too)
+    //  - different phone      → move only this student to that guardian (sync finds/creates the account)
+    let g1Data = {
+      ...(parentName !== undefined && { parentName: parentName || null }),
+      ...(normParentPhone !== undefined && { parentPhone: normParentPhone }),
+    };
+    if (existing.parentId && (parentName !== undefined || parentPhone !== undefined)) {
+      const linked = await prisma.parent.findUnique({ where: { id: existing.parentId }, include: { user: true } });
+      const newPhone = normParentPhone ?? linked?.user.phone;
+      if (linked && newPhone && !phonesMatch(newPhone, linked.user.phone)) {
+        const newName = (parentName ?? `${linked.user.firstName} ${linked.user.lastName}`).trim();
+        g1Data = { parentId: null, parentName: newName || null, parentPhone: newPhone };
+      } else {
+        g1Data = {};
+        const name = String(parentName ?? '').trim().replace(/\s+/g, ' ');
+        if (linked && name && name !== `${linked.user.firstName} ${linked.user.lastName}`.trim()) {
+          const [first, ...rest] = name.split(' ');
+          await prisma.user.update({
+            where: { id: linked.userId },
+            data: { firstName: first, lastName: rest.join(' ') || first },
+          });
+        }
+      }
+    }
+
     const updated = await prisma.student.update({
       where: { id: req.params.id },
       data: {
@@ -489,8 +515,7 @@ router.put('/:id', authorize('ADMIN', 'TEACHER'), async (req, res) => {
         ...(isActive !== undefined && { isActive }),
         ...(photo !== undefined && { photo: photo || null }),
         ...(healthInsuranceCard !== undefined && { healthInsuranceCard: healthInsuranceCard || null }),
-        ...(parentName !== undefined && { parentName: parentName || null }),
-        ...(normParentPhone !== undefined && { parentPhone: normParentPhone }),
+        ...g1Data,
         ...(parent2Name !== undefined && { parent2Name: parent2Name || null }),
         ...(normParent2Phone !== undefined && { parent2Phone: normParent2Phone }),
       },

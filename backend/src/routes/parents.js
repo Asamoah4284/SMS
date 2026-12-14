@@ -235,24 +235,39 @@ router.put(
   [
     body('firstName').optional().notEmpty().withMessage('First name cannot be empty'),
     body('lastName').optional().notEmpty().withMessage('Last name cannot be empty'),
-    body('email').optional().isEmail().withMessage('Invalid email'),
+    body('email').optional({ values: 'falsy' }).isEmail().withMessage('Invalid email'),
   ],
   handleValidationErrors,
   async (req, res) => {
     try {
       const { id } = req.params;
-      const { firstName, lastName, email, homeAddress, occupation } = req.body;
+      const { firstName, lastName, email, homeAddress, occupation, phone } = req.body;
 
-      const parent = await prisma.parent.findUnique({ where: { id } });
+      const parent = await prisma.parent.findUnique({ where: { id }, include: { user: true } });
       if (!parent) return res.status(404).json({ error: 'Parent not found' });
+
+      // Phone is the parent's portal login: must be valid and not used by anyone else
+      let newPhone;
+      if (phone !== undefined && String(phone).trim() && String(phone).trim() !== parent.user.phone) {
+        const { isValidPhoneGH, formatPhoneE164 } = require('../utils/validators');
+        const typed = String(phone).trim().replace(/\s+/g, '');
+        if (!isValidPhoneGH(typed)) return res.status(400).json({ error: 'Enter a valid Ghana phone number' });
+        const e164 = formatPhoneE164(typed);
+        const local = `0${e164.slice(4)}`;
+        const variants = [typed, e164, e164.slice(1), local];
+        const clash = await prisma.user.findFirst({ where: { phone: { in: variants }, NOT: { id: parent.userId } } });
+        if (clash) return res.status(400).json({ error: `This phone already belongs to ${clash.firstName} ${clash.lastName}` });
+        newPhone = local;
+      }
 
       await prisma.$transaction([
         prisma.user.update({
           where: { id: parent.userId },
           data: {
-            ...(firstName && { firstName }),
-            ...(lastName && { lastName }),
-            ...(email !== undefined && { email }),
+            ...(firstName && { firstName: String(firstName).trim() }),
+            ...(lastName && { lastName: String(lastName).trim() }),
+            ...(email !== undefined && { email: email || null }),
+            ...(newPhone && { phone: newPhone }),
           },
         }),
         prisma.parent.update({

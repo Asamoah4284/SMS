@@ -516,8 +516,9 @@ function StudentEditForm({
   );
   const [address, setAddress] = useState(student.address ?? '');
   const [classId, setClassId] = useState(student.class?.id ?? '');
-  const [parentName, setParentName] = useState(student.parentName ?? '');
-  const [parentPhone, setParentPhone] = useState(student.parentPhone ?? '');
+  const linkedName = student.parent ? `${student.parent.user.firstName} ${student.parent.user.lastName}`.trim() : '';
+  const [parentName, setParentName] = useState(student.parent ? linkedName : (student.parentName ?? ''));
+  const [parentPhone, setParentPhone] = useState(student.parent ? student.parent.user.phone : (student.parentPhone ?? ''));
   const [parent2Name, setParent2Name] = useState(student.parent2Name ?? '');
   const [parent2Phone, setParent2Phone] = useState(student.parent2Phone ?? '');
   const [isActive, setIsActive] = useState(student.isActive);
@@ -572,7 +573,8 @@ function StudentEditForm({
           dateOfBirth: dateOfBirth || null,
           address,
           ...(isAdmin ? { classId: classId || null, isActive } : {}),
-          ...(!parentLinked ? { parentName, parentPhone } : {}),
+          parentName,
+          parentPhone,
           parent2Name: parent2Name || null,
           parent2Phone: parent2Phone || null,
         }),
@@ -665,19 +667,14 @@ function StudentEditForm({
         </div>
       </div>
 
-      {parentLinked && (
-        <div className="border-t border-gray-100 pt-4 text-sm text-gray-600">
-          <p className="font-semibold text-gray-900 mb-1">Guardian 1 (portal account)</p>
-          <p>{student.parent?.user.firstName} {student.parent?.user.lastName} · {student.parent?.user.phone}</p>
-          <p className="text-xs text-gray-500 mt-1">Linked parent account — edit from Parents page.</p>
-        </div>
-      )}
-
-      {!parentLinked && (
+      {(
         <div className="grid sm:grid-cols-2 gap-4 border-t border-gray-100 pt-4">
           <div className="sm:col-span-2">
             <p className="text-sm font-semibold text-gray-900">Guardian 1 (primary)</p>
-            <p className="text-xs text-gray-500 mb-2">Phone is used for parent portal login.</p>
+            <p className="text-xs text-gray-500 mb-2">
+              Phone is used for parent portal login.
+              {parentLinked && ' Changing the name updates this guardian for all their children; changing the phone moves only this student to that guardian.'}
+            </p>
           </div>
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>

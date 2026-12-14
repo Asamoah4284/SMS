@@ -256,10 +256,14 @@ export default function ParentDetail({ parentId }: { parentId: string }) {
       </Modal>
 
       {isAdmin && (
-        <Modal isOpen={editInfoOpen} onClose={() => setEditInfoOpen(false)} title="Edit parent information" size="md">
+        <Modal isOpen={editInfoOpen} onClose={() => setEditInfoOpen(false)} title="Edit guardian information" size="md">
           <EditParentInfoForm
             parentId={parentId}
             initial={{
+              firstName: parent.user.firstName,
+              lastName: parent.user.lastName,
+              phone: parent.user.phone,
+              email: parent.user.email ?? '',
               homeAddress: parent.homeAddress ?? '',
               occupation: parent.occupation ?? '',
             }}
@@ -279,10 +283,14 @@ function EditParentInfoForm({
   onCancel,
 }: {
   parentId: string;
-  initial: { homeAddress: string; occupation: string };
+  initial: { firstName: string; lastName: string; phone: string; email: string; homeAddress: string; occupation: string };
   onSaved: () => void;
   onCancel: () => void;
 }) {
+  const [firstName, setFirstName] = useState(initial.firstName);
+  const [lastName, setLastName] = useState(initial.lastName);
+  const [phone, setPhone] = useState(initial.phone);
+  const [email, setEmail] = useState(initial.email);
   const [homeAddress, setHomeAddress] = useState(initial.homeAddress);
   const [occupation, setOccupation] = useState(initial.occupation);
   const [saving, setSaving] = useState(false);
@@ -297,10 +305,10 @@ function EditParentInfoForm({
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/parents/${parentId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ homeAddress, occupation }),
+        body: JSON.stringify({ firstName, lastName, phone, email: email.trim() || null, homeAddress, occupation }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Save failed');
+      if (!res.ok) throw new Error(data.error || data.errors?.[0]?.msg || 'Save failed');
       onSaved();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : 'Save failed');
@@ -312,6 +320,28 @@ function EditParentInfoForm({
   return (
     <form onSubmit={submit} className="space-y-4">
       {err && <Alert type="error" message={err} onDismiss={() => setErr('')} />}
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">First name</label>
+          <input value={firstName} onChange={(e) => setFirstName(e.target.value)} required
+            className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500" />
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Last name</label>
+          <input value={lastName} onChange={(e) => setLastName(e.target.value)} required
+            className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500" />
+        </div>
+      </div>
+      <div>
+        <label className="block text-sm font-medium text-gray-700 mb-1">Phone (parent portal login)</label>
+        <input value={phone} onChange={(e) => setPhone(e.target.value)} required placeholder="0241234567"
+          className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500" />
+      </div>
+      <div>
+        <label className="block text-sm font-medium text-gray-700 mb-1">Email (optional)</label>
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+          className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500" />
+      </div>
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">Home address</label>
         <textarea
