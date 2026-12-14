@@ -32,6 +32,7 @@ interface ScoreEntry {
   name: string;
   score: number | null;
   scoreId: string | null;
+  movedTo?: string; // scored while in this class, now in another class / left
 }
 
 interface SubjectResult {
@@ -1090,7 +1091,14 @@ function ScoreEntryModal({ assessment, onClose, onSaved }: {
               const isAbsent = raw === '' || raw === undefined;
               return (
                 <div key={s.id} className="flex items-center gap-3 py-1.5">
-                  <span className="text-sm text-gray-800 flex-1 truncate">{s.name}</span>
+                  <span className="text-sm text-gray-800 flex-1 min-w-0 truncate">
+                    {s.name}
+                    {s.movedTo && (
+                      <span className="ml-2 text-[11px] font-medium text-gray-500 bg-gray-100 rounded-full px-2 py-0.5">
+                        now in {s.movedTo}
+                      </span>
+                    )}
+                  </span>
                   <div className="flex items-center gap-1 shrink-0">
                     {isOnline ? (
                       <span

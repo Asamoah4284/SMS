@@ -371,6 +371,7 @@ router.get('/:id', async (req, res) => {
       id: teacher.id,
       staffId: teacher.staffId,
       qualification: teacher.qualification,
+      isHeadOfTeachers: teacher.isHeadOfTeachers,
       user: {
         firstName: teacher.user.firstName,
         lastName: teacher.user.lastName,
@@ -428,7 +429,7 @@ router.get('/:id', async (req, res) => {
 router.put('/:id', authorize('ADMIN'), async (req, res) => {
   try {
     const { id } = req.params;
-    const { qualification, firstName, lastName, email, phone, isActive } = req.body;
+    const { qualification, firstName, lastName, email, phone, isActive, isHeadOfTeachers } = req.body;
 
     const teacher = await prisma.teacher.findUnique({ where: { id }, include: { user: true } });
     if (!teacher) return res.status(404).json({ error: 'Teacher not found' });
@@ -457,6 +458,7 @@ router.put('/:id', authorize('ADMIN'), async (req, res) => {
         where: { id },
         data: {
           ...(qualification !== undefined && { qualification: qualification ? String(qualification).trim() : null }),
+          ...(isHeadOfTeachers !== undefined && { isHeadOfTeachers: Boolean(isHeadOfTeachers) }),
         },
       }),
       prisma.user.update({

@@ -109,6 +109,7 @@ model Teacher {
   user          User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   staffId       String  @unique  // e.g., "JK-12345"
   qualification String?
+  isHeadOfTeachers Boolean @default(false) // can view all teachers' attendance
 
   classTeacherOf  Class?             @relation("ClassTeacher")
   subjectTeachers SubjectTeacher[]

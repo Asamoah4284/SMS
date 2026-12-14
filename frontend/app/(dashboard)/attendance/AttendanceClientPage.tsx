@@ -1,5 +1,6 @@
 'use client';
 
+import { useUser } from '@/lib/UserContext';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { Alert, Badge, Button, PageHeader } from '@/components/ui';
@@ -148,7 +149,7 @@ export default function AttendanceClientPage() {
 
   if (!user) return <div className="p-8 flex items-center justify-center"><Loader2 className="w-6 h-6 animate-spin text-gray-400" /></div>;
 
-  if (user.role === 'TEACHER') return <TeacherView />;
+  if (user.role === 'TEACHER') return <TeacherRouter />;
   return <AdminView />;
 }
 
@@ -417,7 +418,7 @@ function AdminStudentAttendance({ date }: { date: string }) {
 
 // ─── Admin: Teacher Attendance ────────────────────────────────────────────────
 
-function AdminTeacherAttendance({ date }: { date: string }) {
+function AdminTeacherAttendance({ date, readOnly = false }: { date: string; readOnly?: boolean }) {
   const [teachers, setTeachers] = useState<TeacherAttendanceRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -488,7 +489,7 @@ function AdminTeacherAttendance({ date }: { date: string }) {
       <div className="bg-white border border-gray-100 rounded-2xl overflow-hidden shadow-sm">
         <div className="px-4 py-3 border-b border-gray-100">
           <h2 className="text-sm font-bold text-gray-900">Staff roster</h2>
-          <p className="text-xs text-gray-500 mt-0.5">{teachers.length} teachers · tap Edit to update status</p>
+          <p className="text-xs text-gray-500 mt-0.5">{teachers.length} teachers · {readOnly ? 'check-in = first sign-in of the day' : 'tap Edit to update status'}</p>
         </div>
         <div className="hidden md:grid md:grid-cols-[minmax(0,2fr)_auto_auto_auto_auto] gap-3 px-4 py-2 bg-gray-50/80 border-b border-gray-100 text-[10px] font-semibold text-gray-500 uppercase tracking-wide">
           <span>Teacher</span>
@@ -560,7 +561,7 @@ function AdminTeacherAttendance({ date }: { date: string }) {
                       )}
                       {t.note && <p className="text-xs text-gray-400 mt-0.5 italic">{t.note}</p>}
                     </div>
-                    <button
+                    {!readOnly && <button
                       onClick={() => {
                         setEditingId(t.id);
                         setEditStatus((t.status as AttendanceStatus) ?? 'ABSENT');
@@ -569,7 +570,7 @@ function AdminTeacherAttendance({ date }: { date: string }) {
                       className="text-xs text-primary-600 hover:text-primary-700 font-medium"
                     >
                       Edit
-                    </button>
+                    </button>}
                   </div>
                 )}
               </div>
@@ -577,6 +578,53 @@ function AdminTeacherAttendance({ date }: { date: string }) {
           })}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── Teacher router: Head of Teachers also gets a read-only staff tab ─────────
+
+function TeacherRouter() {
+  const { isHeadOfTeachers, loading } = useUser();
+  const [tab, setTab] = useState<'mine' | 'teachers'>('mine');
+  const [date, setDate] = useState(todayStr());
+
+  if (loading) return <div className="p-8 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-gray-400" /></div>;
+  if (!isHeadOfTeachers) return <TeacherView />;
+
+  return (
+    <div className="space-y-0">
+      <div className="px-4 sm:px-6 md:px-8 pt-4 sm:pt-6 max-w-[1400px] mx-auto flex flex-wrap items-center justify-between gap-3">
+        <div className="flex gap-1 p-1 bg-gray-100/80 rounded-xl w-fit">
+          {([['mine', 'My Class'], ['teachers', 'Teacher Attendance']] as const).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setTab(key)}
+              className={`px-4 py-2 text-sm font-semibold rounded-lg transition-all whitespace-nowrap ${
+                tab === key ? 'bg-white text-primary-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {tab === 'teachers' && (
+          <input
+            type="date"
+            value={date}
+            max={todayStr()}
+            onChange={(e) => setDate(e.target.value)}
+            className="px-3 py-2 bg-white border border-gray-200 rounded-xl text-sm font-medium text-gray-900 shadow-sm"
+          />
+        )}
+      </div>
+      {tab === 'mine' ? (
+        <TeacherView />
+      ) : (
+        <div className="p-4 sm:p-6 md:p-8 max-w-[1400px] mx-auto">
+          <AdminTeacherAttendance date={date} readOnly />
+        </div>
+      )}
     </div>
   );
 }

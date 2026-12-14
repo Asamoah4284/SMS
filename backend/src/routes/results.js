@@ -109,7 +109,8 @@ router.get('/assessments', async (req, res) => {
       where: { classId, termId },
       include: {
         subject: { select: { id: true, name: true, code: true } },
-        _count: { select: { scores: true } },
+        // count only scores of students currently in this class (moved students would inflate e.g. 27/20)
+        _count: { select: { scores: { where: { student: { classId, isActive: true } } } } },
       },
       orderBy: [{ subject: { name: 'asc' } }, { createdAt: 'asc' }],
     });
@@ -299,7 +300,7 @@ router.get('/assessments/:id/scores', async (req, res) => {
       where: { id: req.params.id },
       include: {
         subject: { select: { id: true, name: true } },
-        scores: { include: { student: { select: { id: true, firstName: true, lastName: true, studentId: true } } } },
+        scores: { include: { student: { select: { id: true, firstName: true, lastName: true, studentId: true, isActive: true, classId: true, class: { select: { name: true } } } } } },
         class: { include: { students: { where: { isActive: true }, orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }], select: { id: true, firstName: true, lastName: true, studentId: true } } } },
       },
     });
@@ -323,6 +324,21 @@ router.get('/assessments/:id/scores', async (req, res) => {
         scoreId: record?.id ?? null,
       };
     });
+
+    // Students who were scored here but have since moved class / left: still show their marks
+    const inClass = new Set(assessment.class.students.map((st) => st.id));
+    const movedOut = assessment.scores
+      .filter((sc) => !inClass.has(sc.studentId))
+      .map((sc) => ({
+        id: sc.student.id,
+        studentId: sc.student.studentId,
+        name: `${sc.student.firstName} ${sc.student.lastName}`,
+        score: sc.score,
+        scoreId: sc.id,
+        movedTo: sc.student.isActive ? (sc.student.class?.name ?? 'No class') : 'Left school',
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    students.push(...movedOut);
 
     res.json({
       assessment: {

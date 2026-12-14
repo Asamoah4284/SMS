@@ -14,6 +14,7 @@ export interface TeacherSubject {
 export interface TeacherProfile {
   id: string;
   staffId: string;
+  isHeadOfTeachers?: boolean;
   classTeacherOf: { id: string; name: string; level: string } | null;
   subjectTeachers: TeacherSubject[];
 }
@@ -34,6 +35,8 @@ interface UserContextValue {
   isAdmin: boolean;
   isTeacher: boolean;
   isClassTeacher: boolean;
+  /** Teacher flagged as Head of Teachers (can view teachers' attendance) */
+  isHeadOfTeachers: boolean;
   /** Teacher with subject assignments but no class of their own */
   isSubjectTeacher: boolean;
   /** Subject-only teacher who must pick at least one subject+class (from /auth/me) */
@@ -54,6 +57,7 @@ const UserContext = createContext<UserContextValue>({
   isAdmin: false,
   isTeacher: false,
   isClassTeacher: false,
+  isHeadOfTeachers: false,
   isSubjectTeacher: false,
   needsTeachingSetup: false,
   mustChangePassword: false,
@@ -116,6 +120,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
   const myClassId = user?.teacherProfile?.classTeacherOf?.id ?? null;
   const mySubjects = user?.teacherProfile?.subjectTeachers ?? [];
   const isSubjectTeacher = isTeacher && !isClassTeacher && mySubjects.length > 0;
+  const isHeadOfTeachers = isTeacher && Boolean(user?.teacherProfile?.isHeadOfTeachers);
 
   return (
     <UserContext.Provider
@@ -125,6 +130,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
         isAdmin,
         isTeacher,
         isClassTeacher,
+        isHeadOfTeachers,
         isSubjectTeacher,
         needsTeachingSetup,
         mustChangePassword,

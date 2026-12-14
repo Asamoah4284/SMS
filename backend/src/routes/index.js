@@ -26,6 +26,7 @@ const studentPortalRoutes = require('./studentPortal');
 const paymentsRoutes = require('./payments');
 const lessonNotesRoutes = require('./lessonNotes');
 const promotionsRoutes = require('./promotions');
+const adminRoutes = require('./admins');
 
 const router = Router();
 
@@ -55,5 +56,6 @@ router.use('/student-portal', studentPortalRoutes);
 router.use('/payments', paymentsRoutes);
 router.use('/lesson-notes', lessonNotesRoutes);
 router.use('/promotions', promotionsRoutes);
+router.use('/admins', adminRoutes);
 
 module.exports = router;

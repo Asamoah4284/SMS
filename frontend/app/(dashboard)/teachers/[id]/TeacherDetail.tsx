@@ -64,6 +64,7 @@ interface TeacherData {
   id: string;
   staffId: string;
   qualification: string | null;
+  isHeadOfTeachers?: boolean;
   user: {
     firstName: string;
     lastName: string;
@@ -628,6 +629,7 @@ function TeacherEditForm({
   const [email, setEmail] = useState(teacher.user.email ?? '');
   const [qualification, setQualification] = useState(teacher.qualification ?? '');
   const [isActive, setIsActive] = useState(teacher.user.isActive);
+  const [isHead, setIsHead] = useState(Boolean(teacher.isHeadOfTeachers));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -655,6 +657,7 @@ function TeacherEditForm({
           email: email.trim() || null,
           qualification: qualification.trim() || null,
           isActive,
+          isHeadOfTeachers: isHead,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -724,6 +727,19 @@ function TeacherEditForm({
           className="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
         />
         Account active (can sign in)
+      </label>
+
+      <label className="flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={isHead}
+          onChange={(e) => setIsHead(e.target.checked)}
+          className="mt-0.5 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+        />
+        <span>
+          Head of Teachers
+          <span className="block text-xs text-gray-500">Can view all teachers&apos; attendance and sign-in times.</span>
+        </span>
       </label>
 
       <div className="flex justify-end gap-2 pt-2">

@@ -25,6 +25,7 @@ import {
   Settings,
   X,
   ArrowUpCircle,
+  ShieldCheck,
 } from "lucide-react";
 
 type NavChild = { name: string; href: string };
@@ -36,6 +37,7 @@ type NavItem = {
   adminOnly?: boolean;
   teacherVisible?: boolean; // explicitly allowed for all teachers
   classTeacherOnly?: boolean; // only admin + class teachers (not subject-only teachers)
+  headTeacherVisible?: boolean; // also shown to the Head of Teachers
 };
 
 type SidebarProps = { isOpen?: boolean; onClose?: () => void };
@@ -43,7 +45,7 @@ type SidebarProps = { isOpen?: boolean; onClose?: () => void };
 export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const { isAdmin, isTeacher, isClassTeacher, myClassId } = useUser();
+  const { isAdmin, isTeacher, isClassTeacher, isHeadOfTeachers, myClassId } = useUser();
 
   const handleSignOut = () => {
     localStorage.removeItem('accessToken');
@@ -62,8 +64,8 @@ export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
       icon: GraduationCap,
       adminOnly: false,
       children: [
-        // Only admin can add students; teachers can view list
-        ...(isAdmin ? [{ name: "Add New Student", href: "/students/new" }] : []),
+        // Admin, and class teachers (backend restricts them to their own class)
+        ...(isAdmin || isClassTeacher ? [{ name: "Add New Student", href: "/students/new" }] : []),
         { name: "Student List", href: "/students" },
       ],
     },
@@ -102,15 +104,16 @@ export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
     { name: "Timetable", href: "/timetable", icon: Clock, teacherVisible: true },
     { name: "Fees Collection", href: "/fees", icon: CreditCard, adminOnly: true },
     { name: "Payments", href: "/payments", icon: Wallet, adminOnly: true },
-    { name: "Attendance", href: "/attendance", icon: CalendarCheck, classTeacherOnly: true },
+    { name: "Attendance", href: "/attendance", icon: CalendarCheck, classTeacherOnly: true, headTeacherVisible: true },
     { name: "Online Exams", href: "/online-exams", icon: FileText, teacherVisible: true },
     { name: "Library", href: "/library", icon: Library, teacherVisible: true },
     { name: "Lesson Notes", href: "/lesson-notes", icon: FileText, teacherVisible: true },
     { name: "Promotions", href: "/promotions", icon: ArrowUpCircle, classTeacherOnly: true },
     { name: "Leaves", href: "/leaves", icon: ClipboardList, teacherVisible: true },
     { name: "Certificate", href: "/certificate", icon: Award, adminOnly: true },
+    { name: "Admins", href: "/admins", icon: ShieldCheck, adminOnly: true },
     { name: "Settings", href: "/settings", icon: Settings, adminOnly: true },
-  ], [isAdmin, myClassId]);
+  ], [isAdmin, isClassTeacher, myClassId]);
 
   // Filter based on role
   const navItems = useMemo(() => {
@@ -119,10 +122,10 @@ export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
       if (item.adminOnly) return false;
       if (item.teacherVisible === false) return false;
       // classTeacherOnly: visible to class teachers but not subject-only teachers
-      if (item.classTeacherOnly && !isClassTeacher) return false;
+      if (item.classTeacherOnly && !isClassTeacher && !(item.headTeacherVisible && isHeadOfTeachers)) return false;
       return true;
     });
-  }, [allNavItems, isAdmin, isClassTeacher]);
+  }, [allNavItems, isAdmin, isClassTeacher, isHeadOfTeachers]);
 
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({});
   const routeOpenSections = useMemo(() => {

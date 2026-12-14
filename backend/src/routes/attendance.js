@@ -301,8 +301,13 @@ router.get('/classes', authorize('ADMIN'), async (req, res) => {
 // ─── GET /attendance/teachers ─────────────────────────────────────────────────
 // Admin only. Query: ?date=YYYY-MM-DD
 // Returns all teachers with their attendance status for that day.
-router.get('/teachers', authorize('ADMIN'), async (req, res) => {
+router.get('/teachers', authorize('ADMIN', 'TEACHER'), async (req, res) => {
   try {
+    // Teachers: only the Head of Teachers may view (read-only)
+    if (req.user.role === 'TEACHER') {
+      const me = await prisma.teacher.findUnique({ where: { userId: req.user.id }, select: { isHeadOfTeachers: true } });
+      if (!me?.isHeadOfTeachers) return res.status(403).json({ message: 'Access denied' });
+    }
     const dateStr = req.query.date || todayStr();
     const dateObj = parseDate(dateStr);
 

@@ -404,25 +404,27 @@ router.post(
           });
 
           if (teacher) {
-            await prisma.teacherAttendance.upsert({
-              where: {
-                teacherId_date: {
-                  teacherId: teacher.id,
-                  date: today,
-                },
-              },
-              create: {
-                teacherId: teacher.id,
-                termId: currentTerm.id,
-                date: today,
-                status: 'PRESENT',
-                checkIn: new Date(),
-              },
-              update: {
-                status: 'PRESENT',
-                checkIn: new Date(),
-              },
+            // Record the FIRST sign-in of the day; later logins don't overwrite it.
+            const existing = await prisma.teacherAttendance.findUnique({
+              where: { teacherId_date: { teacherId: teacher.id, date: today } },
             });
+            if (!existing) {
+              await prisma.teacherAttendance.create({
+                data: {
+                  teacherId: teacher.id,
+                  termId: currentTerm.id,
+                  date: today,
+                  status: 'PRESENT',
+                  checkIn: new Date(),
+                },
+              });
+            } else if (!existing.checkIn) {
+              // e.g. admin pre-marked the day; keep their status unless it was ABSENT
+              await prisma.teacherAttendance.update({
+                where: { id: existing.id },
+                data: { checkIn: new Date(), ...(existing.status === 'ABSENT' && { status: 'PRESENT' }) },
+              });
+            }
           }
         }
       }
@@ -900,6 +902,7 @@ router.get('/me', authenticate, async (req, res) => {
           select: {
             id: true,
             staffId: true,
+            isHeadOfTeachers: true,
             classTeacherOf: {
               select: { id: true, name: true, level: true },
             },
