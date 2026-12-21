@@ -108,6 +108,18 @@ const studentDocUpload = multer({
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+/**
+ * Register number for a new student. The alphabetical slot is usually already held
+ * by a classmate until the class is renumbered (right after create), so fall back
+ * to a temporary unique ID in that case instead of failing the insert.
+ */
+async function provisionalStudentId(db, classId, options) {
+  const desired = await generateStudentId(db, classId, options);
+  const taken = await db.student.findUnique({ where: { studentId: desired }, select: { id: true } });
+  if (!taken) return desired;
+  return `${desired}-T${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
 /** Normalise a Ghanaian phone to 10-digit local format for comparison */
 function normalisePhone(raw) {
   if (!raw) return null;
@@ -245,7 +257,7 @@ router.post('/', authorize('ADMIN', 'TEACHER'), async (req, res) => {
 
     const fullFirst = middleName ? `${firstName} ${middleName}` : firstName;
 
-    const studentId = await generateStudentId(prisma, classId, {
+    const studentId = await provisionalStudentId(prisma, classId, {
       firstName: fullFirst,
       lastName,
     });
@@ -811,7 +823,7 @@ router.post('/bulk-import', authorize('ADMIN'), async (req, res) => {
           phone: row.guardian2Phone,
         });
 
-        const studentId = await generateStudentId(prisma, row.classId, {
+        const studentId = await provisionalStudentId(prisma, row.classId, {
           firstName: fullFirst,
           lastName: row.lastName,
         });
