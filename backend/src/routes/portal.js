@@ -21,7 +21,7 @@ const {
 } = require('../services/moolreEmbedPayment');
 const { isMoolrePaymentsConfigured } = require('../services/moolreAuth');
 const { checkMoolrePaymentStatus } = require('../services/moolrePaymentStatus');
-const { fetchReportCardData } = require('../services/reportCardData');
+const { fetchReportCardData, publishedTermIdsForStudent } = require('../services/reportCardData');
 
 const router = Router();
 
@@ -119,7 +119,54 @@ router.get('/child/:studentId', authenticateParent, async (req, res) => {
       };
     }
 
-    const termIds = [...new Set(student.results.map((r) => r.termId))];
+    // Parents only see results the school has published
+    const allTermIds = [...new Set(student.results.map((r) => r.termId))];
+    const publishedTerms = await publishedTermIdsForStudent(student.id, student.classId, allTermIds);
+    student.results = student.results.filter((r) => publishedTerms.has(r.termId));
+    const termIds = allTermIds.filter((t) => publishedTerms.has(t));
+
+    // Per-subject breakdown: each assessment the child sat, with marks and weight
+    const breakdownRows = termIds.length
+      ? await prisma.assessment.findMany({
+          where: {
+            termId: { in: termIds },
+            OR: [{ scores: { some: { studentId: student.id } } }, ...(student.classId ? [{ classId: student.classId }] : [])],
+          },
+          select: {
+            id: true,
+            name: true,
+            type: true,
+            totalMark: true,
+            date: true,
+            termId: true,
+            subjectId: true,
+            scores: { where: { studentId: student.id }, select: { score: true } },
+            components: { select: { weight: true, termResult: { select: { isPublished: true } } } },
+          },
+          orderBy: [{ type: 'asc' }, { createdAt: 'asc' }],
+        })
+      : [];
+    const breakdownByKey = {};
+    for (const a of breakdownRows) {
+      const comp = a.components.find((c) => c.termResult?.isPublished) ?? a.components[0];
+      if (!comp && a.scores.length === 0) continue; // not used and not sat
+      const key = `${a.subjectId}:${a.termId}`;
+      const score = a.scores[0]?.score ?? null;
+      (breakdownByKey[key] ??= []).push({
+        name: a.name,
+        type: a.type === 'EXAM' ? 'Exam' : 'Class Score',
+        score,
+        absent: a.scores.length > 0 && score === null,
+        totalMark: a.totalMark,
+        date: a.date,
+        weight: comp?.weight ?? null,
+        contribution:
+          comp && score != null && a.totalMark > 0
+            ? Math.round((score / a.totalMark) * comp.weight * 100) / 100
+            : null,
+      });
+    }
+
     const classPositionByTerm = await computeClassPositionByTerm(
       prisma,
       student.id,
@@ -168,7 +215,11 @@ router.get('/child/:studentId', authenticateParent, async (req, res) => {
         grade: r.grade,
         remarks: r.remarks,
         position: r.position,
+        subjectId: r.subjectId,
+        breakdown: breakdownByKey[`${r.subjectId}:${r.termId}`] ?? [],
       })),
+      // Published terms with a full report card (GET /portal/child/:id/reportcard/:termId)
+      reportCards: [...new Map(student.results.map((r) => [r.termId, { termId: r.termId, term: `${r.term.name} ${r.term.year}` }])).values()],
       classPositionByTerm,
       latestRemarks: student.termRemarks[0]
         ? {

@@ -44,4 +44,28 @@ function authorize(...roles) {
   };
 }
 
-module.exports = { authenticate, authorize };
+/**
+ * Admins, or a teacher flagged as Head of Teachers (e.g. adding / managing teachers).
+ */
+async function authorizeAdminOrHeadOfTeachers(req, res, next) {
+  try {
+    if (req.user?.role === 'ADMIN') return next();
+    if (req.user?.role === 'TEACHER') {
+      const prisma = require('../config/db');
+      const t = await prisma.teacher.findUnique({
+        where: { userId: req.user.id },
+        select: { isHeadOfTeachers: true },
+      });
+      if (t?.isHeadOfTeachers) {
+        req.user.isHeadOfTeachers = true;
+        return next();
+      }
+    }
+    return res.status(403).json({ message: 'Access denied' });
+  } catch (err) {
+    console.error('authorizeAdminOrHeadOfTeachers', err);
+    return res.status(500).json({ message: 'Authorization check failed' });
+  }
+}
+
+module.exports = { authenticate, authorize, authorizeAdminOrHeadOfTeachers };

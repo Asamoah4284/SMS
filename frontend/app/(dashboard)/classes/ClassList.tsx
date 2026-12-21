@@ -16,6 +16,10 @@ interface Class {
     id: string;
     name: string;
   } | null;
+  assistantClassTeacher?: {
+    id: string;
+    name: string;
+  } | null;
 }
 
 export default function ClassList() {
@@ -179,7 +183,9 @@ export default function ClassList() {
                       Class Teacher
                     </p>
                     <p className={`text-sm font-semibold truncate ${hasTeacher ? 'text-gray-900' : 'text-gray-400'}`}>
-                      {hasTeacher ? cls.classTeacher!.name : 'Not assigned'}
+                      {hasTeacher
+                        ? [cls.classTeacher!.name, cls.assistantClassTeacher?.name].filter(Boolean).join(' & ')
+                        : 'Not assigned'}
                     </p>
                   </div>
                 </div>

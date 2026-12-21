@@ -72,7 +72,7 @@ async function nextClassOf(source) {
 
 async function getTeacherClass(req) {
   return prisma.class.findFirst({
-    where: { classTeacher: { userId: req.user.id } },
+    where: { OR: [{ classTeacher: { userId: req.user.id } }, { assistantClassTeacher: { userId: req.user.id } }] },
     select: { id: true, name: true, classNumber: true },
   });
 }
@@ -90,7 +90,7 @@ router.get('/classes', authorize('ADMIN', 'TEACHER'), async (req, res) => {
   try {
     const where = req.user.role === 'ADMIN'
       ? {}
-      : { classTeacher: { userId: req.user.id } };
+      : { OR: [{ classTeacher: { userId: req.user.id } }, { assistantClassTeacher: { userId: req.user.id } }] };
     const select = { id: true, name: true, level: true, classNumber: true, _count: { select: { students: { where: { isActive: true } } } } };
     const [classes, allClasses] = await Promise.all([
       prisma.class.findMany({ where, select, orderBy: { classNumber: 'asc' } }), // classes you can promote FROM
@@ -141,7 +141,7 @@ router.get('/roster', authorize('ADMIN', 'TEACHER'), async (req, res) => {
     const draft = await prisma.promotionBatch.findFirst({
       where: { sourceClassId, status: 'DRAFT' },
       orderBy: { createdAt: 'desc' },
-      include: { decisions: true },
+      include: { decisions: true, sourceClass: { select: { name: true } } },
     });
     res.json({
       sourceClass: source,
@@ -203,7 +203,7 @@ router.post('/drafts', authorize('ADMIN', 'TEACHER'), async (req, res) => {
           })),
         },
       },
-      include: { decisions: true },
+      include: { decisions: true, sourceClass: { select: { name: true } } },
     });
     res.status(201).json({ batch });
   } catch (error) {
@@ -310,7 +310,7 @@ router.post('/auto', authorize('ADMIN'), async (req, res) => {
           await tx.student.updateMany({ where: { id: { in: p.promote.map((s) => s.id) } }, data: { classId: p.target.id } });
         }
         if (p.leave.length) {
-          await tx.student.updateMany({ where: { id: { in: p.leave.map((s) => s.id) } }, data: { classId: null, isActive: false } });
+          await tx.student.updateMany({ where: { id: { in: p.leave.map((s) => s.id) } }, data: { classId: null, isActive: false, leftAt: new Date(), leftReason: 'Completed top class (auto-promotion)', lastClassName: p.className ?? null } });
         }
       }
     }, { timeout: 120_000, maxWait: 15_000 });
@@ -327,7 +327,7 @@ router.post('/:id/finalize', authorize('ADMIN'), async (req, res) => {
   try {
     const batch = await prisma.promotionBatch.findUnique({
       where: { id: req.params.id },
-      include: { decisions: true },
+      include: { decisions: true, sourceClass: { select: { name: true } } },
     });
     if (!batch) return res.status(404).json({ message: 'Promotion draft not found' });
     if (batch.status === 'FINALIZED') return res.status(400).json({ message: 'Promotion is already finalized' });
@@ -363,7 +363,13 @@ router.post('/:id/finalize', authorize('ADMIN'), async (req, res) => {
         } else {
           await tx.student.update({
             where: { id: decision.studentId },
-            data: { classId: null, isActive: false },
+            data: {
+              classId: null,
+              isActive: false,
+              leftAt: new Date(),
+              leftReason: decision.note || 'Withdrawn at promotion',
+              lastClassName: batch.sourceClass?.name ?? null,
+            },
           });
         }
       }

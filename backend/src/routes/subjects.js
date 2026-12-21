@@ -403,7 +403,12 @@ router.delete(
 			const subjectId = String(req.query.subjectId);
 
 			const gate = await assertClassTeacherOrAdmin(req, classId);
-			if (!gate.ok) return res.status(gate.status).json({ error: gate.error });
+			if (!gate.ok) {
+				// A subject teacher may remove a subject they added to the wrong class
+				const t = req.user.role === 'TEACHER' ? await getTeacherContext(req.user.id) : null;
+				const ownsLink = t?.subjectTeachers.some((x) => x.classId === classId && x.subjectId === subjectId);
+				if (!ownsLink) return res.status(gate.status).json({ error: gate.error });
+			}
 
 			const link = await prisma.subjectTeacher.findFirst({
 				where: { classId, subjectId },
@@ -412,16 +417,20 @@ router.delete(
 				return res.status(404).json({ error: 'This subject is not assigned to this class' });
 			}
 
-			const assessmentCount = await prisma.assessment.count({
+			// Empty assessments (e.g. the automatic Class Score / Exams) are removed with the subject.
+			// Assessments that already have marks must be moved or deleted first.
+			const assessments = await prisma.assessment.findMany({
 				where: { classId, subjectId },
+				select: { id: true, name: true, onlineExamId: true, _count: { select: { scores: true } } },
 			});
-			if (assessmentCount > 0) {
+			const withMarks = assessments.filter((a) => a._count.scores > 0 || a.onlineExamId);
+			if (withMarks.length > 0) {
 				return res.status(409).json({
 					error: 'Cannot remove subject',
-					message:
-						'This class has assessments linked to this subject. Remove or reassign those assessments first.',
+					message: `Marks have already been entered for ${withMarks.map((a) => a.name).join(', ')}. Delete those assessments or move them to the right subject (Edit assessment) first.`,
 				});
 			}
+			const emptyIds = assessments.map((a) => a.id);
 
 			const studentsInClass = await prisma.student.findMany({
 				where: { classId, isActive: true },
@@ -445,6 +454,9 @@ router.delete(
 			}
 
 			await prisma.$transaction([
+				prisma.termResultComponent.deleteMany({ where: { assessmentId: { in: emptyIds } } }),
+				prisma.assessment.deleteMany({ where: { id: { in: emptyIds } } }),
+				prisma.assessmentDefaultSeed.deleteMany({ where: { classId, subjectId } }),
 				prisma.timetable.deleteMany({ where: { classId, subjectId } }),
 				prisma.subjectTeacher.deleteMany({ where: { classId, subjectId } }),
 			]);

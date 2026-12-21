@@ -41,6 +41,19 @@ async function canManageAssessment(user, classId, subjectId) {
   return Boolean(st);
 }
 
+/** Teachers may view results/report cards of classes they are class teacher of or teach in. */
+async function teacherCanViewClass(user, classId) {
+  if (user.role === 'ADMIN') return true;
+  if (user.role !== 'TEACHER') return false;
+  const teacher = await prisma.teacher.findUnique({
+    where: { userId: user.id },
+    include: { classTeacherOf: { select: { id: true } }, subjectTeachers: { where: { classId }, select: { id: true } } },
+  });
+  if (!teacher) return false;
+  if (teacher.isHeadOfTeachers) return true;
+  return teacher.classTeacherOf?.id === classId || teacher.subjectTeachers.length > 0;
+}
+
 async function isResultPublished(classId, termId) {
   const tr = await prisma.termResult.findUnique({
     where: { classId_termId: { classId, termId } },
@@ -60,20 +73,31 @@ const DEFAULT_ASSESSMENTS = [
 ];
 async function ensureDefaultAssessments(classId, termId, userId) {
   if (await isResultPublished(classId, termId)) return;
-  const [links, existing] = await Promise.all([
+  const [links, existing, seeded] = await Promise.all([
     prisma.subjectTeacher.findMany({ where: { classId }, select: { subjectId: true }, distinct: ['subjectId'] }),
     prisma.assessment.findMany({ where: { classId, termId }, select: { subjectId: true, type: true } }),
+    prisma.assessmentDefaultSeed.findMany({ where: { classId, termId }, select: { subjectId: true } }),
   ]);
+  // Defaults are created once per subject+term. After that, whatever the teacher
+  // deletes stays deleted (otherwise it would reappear on every page load).
+  const seededSet = new Set(seeded.map((x) => x.subjectId));
   const have = new Set(existing.map((a) => `${a.subjectId}:${a.type}`));
   const toCreate = [];
+  const newSeeds = [];
   for (const { subjectId } of links) {
+    if (seededSet.has(subjectId)) continue;
+    newSeeds.push({ classId, termId, subjectId });
     for (const d of DEFAULT_ASSESSMENTS) {
       if (!have.has(`${subjectId}:${d.type}`)) {
         toCreate.push({ ...d, classId, termId, subjectId, createdById: userId });
       }
     }
   }
-  if (toCreate.length) await prisma.assessment.createMany({ data: toCreate });
+  if (!newSeeds.length) return;
+  await prisma.$transaction([
+    prisma.assessmentDefaultSeed.createMany({ data: newSeeds, skipDuplicates: true }),
+    ...(toCreate.length ? [prisma.assessment.createMany({ data: toCreate })] : []),
+  ]);
 }
 
 /** Standard ranking: ties share rank, next rank skips (1,2,2,4) */
@@ -218,9 +242,9 @@ router.put('/assessments/:id', async (req, res) => {
     if (!(await canManageAssessment(req.user, existing.classId, existing.subjectId))) {
       return res.status(403).json({ message: 'Access denied' });
     }
-    if (await isResultPublished(existing.classId, existing.termId)) {
-      return res.status(400).json({ message: 'Results for this class are published. Unpublish first to edit assessments.' });
-    }
+    // Assessments stay editable at any time (e.g. fixing a wrong subject).
+    // Published report cards keep their numbers until results are regenerated.
+    const published = await isResultPublished(existing.classId, existing.termId);
 
     const { name, type, date, totalMark, subjectId } = req.body;
 
@@ -280,7 +304,13 @@ router.put('/assessments/:id', async (req, res) => {
       });
     });
 
-    res.json({ message: 'Assessment updated', assessment: updated });
+    res.json({
+      message: 'Assessment updated',
+      assessment: updated,
+      ...(published && {
+        note: 'Results for this class are already published. Generate results again to update report cards.',
+      }),
+    });
   } catch (err) {
     console.error('PUT /results/assessments/:id', err);
     res.status(500).json({ message: 'Failed to update assessment' });
@@ -299,9 +329,7 @@ router.delete('/assessments/:id', async (req, res) => {
     if (!(await canManageAssessment(req.user, existing.classId, existing.subjectId))) {
       return res.status(403).json({ message: 'Access denied' });
     }
-    if (await isResultPublished(existing.classId, existing.termId)) {
-      return res.status(400).json({ message: 'Results for this class are published. Unpublish first to delete assessments.' });
-    }
+    const published = await isResultPublished(existing.classId, existing.termId);
     if (existing.onlineExamId) {
       return res.status(400).json({
         message: 'This assessment is linked to an online exam. Delete the online exam instead.',
@@ -313,7 +341,12 @@ router.delete('/assessments/:id', async (req, res) => {
       prisma.assessmentScore.deleteMany({ where: { assessmentId: existing.id } }),
       prisma.assessment.delete({ where: { id: existing.id } }),
     ]);
-    res.json({ message: 'Assessment deleted' });
+    res.json({
+      message: 'Assessment deleted',
+      ...(published && {
+        note: 'Results for this class are already published. Generate results again to update report cards.',
+      }),
+    });
   } catch (err) {
     console.error('DELETE /results/assessments/:id', err);
     res.status(500).json({ message: 'Failed to delete assessment' });
@@ -689,12 +722,9 @@ router.get('/:classId/:termId', async (req, res) => {
   try {
     const { classId, termId } = req.params;
 
-    // Teachers: only their class
-    if (req.user.role === 'TEACHER') {
-      const teacher = await prisma.teacher.findFirst({
-        where: { userId: req.user.id, classTeacherOf: { id: classId } },
-      });
-      if (!teacher) return res.status(403).json({ message: 'Access denied' });
+    // Teachers: classes they are class teacher of or teach a subject in (view only for subject teachers)
+    if (req.user.role === 'TEACHER' && !(await teacherCanViewClass(req.user, classId))) {
+      return res.status(403).json({ message: 'Access denied' });
     }
 
     const termResult = await prisma.termResult.findUnique({
@@ -920,6 +950,15 @@ router.get('/reportcard/:studentId/:termId', async (req, res) => {
       if (!parent) return res.status(403).json({ message: 'Access denied' });
     }
 
+    if (req.user.role === 'TEACHER') {
+      const st = await prisma.student.findUnique({ where: { id: studentId }, select: { classId: true } });
+      if (!st?.classId || !(await teacherCanViewClass(req.user, st.classId))) {
+        return res.status(403).json({ message: 'Access denied' });
+      }
+    } else if (req.user.role !== 'ADMIN' && req.user.role !== 'PARENT') {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+
     const result = await fetchReportCardData(studentId, termId, { requirePublished: req.user.role === 'PARENT' });
     if (!result.ok) return res.status(result.status).json({ message: result.message });
     res.json(result.data);
@@ -936,10 +975,16 @@ router.get('/reportcard/class/:classId/term/:termId', async (req, res) => {
     if (req.user.role === 'PARENT') return res.status(403).json({ message: 'Access denied' });
 
     const { classId, termId } = req.params;
+    if (!(await teacherCanViewClass(req.user, classId))) {
+      return res.status(403).json({ message: 'Access denied' });
+    }
 
     const cls = await prisma.class.findUnique({
       where: { id: classId },
-      include: { classTeacher: { include: { user: { select: { firstName: true, lastName: true } } } } },
+      include: {
+        classTeacher: { include: { user: { select: { firstName: true, lastName: true } } } },
+        assistantClassTeacher: { include: { user: { select: { firstName: true, lastName: true } } } },
+      },
     });
     if (!cls) return res.status(404).json({ message: 'Class not found' });
 
@@ -970,9 +1015,11 @@ router.get('/reportcard/class/:classId/term/:termId', async (req, res) => {
         id: cls.id,
         name: cls.name,
         level: cls.level,
-        classTeacher: cls.classTeacher
-          ? `${cls.classTeacher.user.firstName} ${cls.classTeacher.user.lastName}`
-          : null,
+        classTeacher:
+          [cls.classTeacher, cls.assistantClassTeacher]
+            .filter(Boolean)
+            .map((t) => `${t.user.firstName} ${t.user.lastName}`)
+            .join(' & ') || null,
       },
       term: term
         ? {

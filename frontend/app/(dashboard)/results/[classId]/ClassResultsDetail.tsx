@@ -7,7 +7,7 @@ import { useUser } from '@/lib/UserContext';
 import { getGrade, schoolConfig } from '@/lib/theme';
 import {
   ChevronLeft, Plus, Trash2, BookOpen, FileText,
-  Lock, Unlock, Printer, TrendingUp, Loader2, Save, Pencil, Scale,
+  Lock, Unlock, Printer, TrendingUp, Loader2, Save, Pencil, Scale, Eye,
 } from 'lucide-react';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -233,11 +233,9 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
   }, [assessments, resultData]);
 
   const handleDeleteAssessment = async (a: Assessment) => {
-    const lastOfType = assessments.filter((x) => x.subject.id === a.subject.id && x.type === a.type).length === 1;
-    const msg = (a._count.scores > 0
+    const msg = a._count.scores > 0
       ? `Delete "${a.name}" and its ${a._count.scores} entered score(s)? This cannot be undone.`
-      : `Delete "${a.name}"? This cannot be undone.`)
-      + (lastOfType ? `\n\nEvery subject keeps one ${typeLabel(a.type)}, so a blank one will be added back.` : '');
+      : `Delete "${a.name}"? This cannot be undone.`;
     if (!confirm(msg)) return;
     const id = a.id;
     const token = getToken();
@@ -246,6 +244,20 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
     });
     const data = await res.json();
     if (!res.ok) { alert(data.message); return; }
+    if (data.note) alert(data.note);
+    fetchAssessments();
+    fetchResults();
+  };
+
+  // Subject added to the wrong class: remove it (its empty assessments go with it)
+  const handleRemoveSubject = async (subject: Subject) => {
+    if (!confirm(`Remove ${subject.name} from this class?\n\nIts empty assessments are removed too. If marks were already entered, delete or move those assessments first.`)) return;
+    const token = getToken();
+    const res = await fetch(`${API}/subjects/class-link?classId=${classId}&subjectId=${subject.id}`, {
+      method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { alert(data.message || data.error || 'Failed to remove subject'); return; }
     fetchAssessments();
     fetchResults();
   };
@@ -305,6 +317,10 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
     window.open(`/results/${classId}/print?termId=${selectedTermId}`, '_blank');
   };
 
+  const handlePreviewAll = () => {
+    window.open(`/results/${classId}/print?termId=${selectedTermId}&preview=1`, '_blank');
+  };
+
   const selectedTerm = terms.find((t) => t.id === selectedTermId);
   const tabs: { key: Tab; label: string }[] = [
     { key: 'assessments', label: 'Assessments' },
@@ -351,6 +367,11 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
               <TrendingUp size={14} />Promotions
             </Link>
           )}
+          {resultData && resultData.students.length > 0 && (
+            <Button variant={isPublished ? 'ghost' : 'secondary'} size="sm" onClick={handlePreviewAll}>
+              <Eye size={14} className="mr-1" />Preview Report Cards
+            </Button>
+          )}
           {activeTab === 'results' && resultData && resultData.students.length > 0 && (
             <Button variant="ghost" size="sm" onClick={handlePrintAll}>
               <Printer size={14} className="mr-1" />Print All
@@ -383,6 +404,7 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
           onDelete={handleDeleteAssessment}
           onEdit={setEditAssessment}
           onEnterScores={setScoreModalAssessment}
+          onRemoveSubject={handleRemoveSubject}
         />
       )}
 
@@ -434,11 +456,12 @@ export default function ClassResultsDetail({ classId, initialTermId }: { classId
 
 // ─── Assessments Tab ──────────────────────────────────────────────────────────
 
-function AssessmentsTab({ bySubject, loading, isPublished, studentCount, userRole, editableSubjectIds, onAdd, onDelete, onEdit, onEnterScores }: {
+function AssessmentsTab({ bySubject, loading, isPublished, studentCount, userRole, editableSubjectIds, onAdd, onDelete, onEdit, onEnterScores, onRemoveSubject }: {
   bySubject: Record<string, { subject: Subject; items: Assessment[] }>;
   loading: boolean; isPublished: boolean; studentCount: number; userRole: string;
   editableSubjectIds: string[] | null;
   onAdd: () => void; onDelete: (a: Assessment) => void; onEdit: (a: Assessment) => void; onEnterScores: (a: Assessment) => void;
+  onRemoveSubject: (s: Subject) => void;
 }) {
   // Can add/edit anything: admin or class teacher (editableSubjectIds === null)
   // Subject teacher: can add/enter scores only for their subjects
@@ -471,7 +494,8 @@ function AssessmentsTab({ bySubject, loading, isPublished, studentCount, userRol
         </div>
       ) : (
         Object.values(bySubject).map(({ subject, items }) => {
-          const canEditSubject = !isPublished && isTeacher &&
+          // Edit / delete stay available after publishing (mistakes can be fixed any time)
+          const canEditSubject = isTeacher &&
             (editableSubjectIds === null || editableSubjectIds.includes(subject.id));
           const isLocked = !isPublished && isTeacher && editableSubjectIds !== null &&
             !editableSubjectIds.includes(subject.id);
@@ -486,6 +510,15 @@ function AssessmentsTab({ bySubject, loading, isPublished, studentCount, userRol
                   <span className="flex items-center gap-1 text-xs text-gray-400 font-medium">
                     <Lock size={12} /> Another teacher&apos;s subject
                   </span>
+                )}
+                {canEditSubject && !isPublished && (
+                  <button
+                    onClick={() => onRemoveSubject(subject)}
+                    className="text-xs text-gray-400 hover:text-danger-600 font-medium"
+                    title="This subject is not taught in this class"
+                  >
+                    Remove subject from class
+                  </button>
                 )}
               </div>
               <div className="divide-y divide-gray-50">
@@ -788,7 +821,7 @@ function ResultsTab({ resultData, isPublished, userRole, canEditRemarks, onPromo
                     target="_blank"
                     className="text-sm text-primary-600 hover:underline ml-auto"
                   >
-                    Print Report Card →
+                    View / Print Report Card →
                   </Link>
                 </div>
               </div>

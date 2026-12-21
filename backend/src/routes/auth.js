@@ -3,7 +3,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { body, validationResult } = require('express-validator');
 const prisma = require('../config/db');
-const { authenticate, authorize } = require('../middleware/auth');
+const { authenticate, authorize, authorizeAdminOrHeadOfTeachers } = require('../middleware/auth');
 const {
   isValidPhoneGH,
   formatPhoneE164,
@@ -45,7 +45,7 @@ router.post(
   ],
   handleValidationErrors,
   authenticate,
-  authorize('ADMIN'),
+  authorizeAdminOrHeadOfTeachers,
   async (req, res) => {
     try {
       const { firstName, lastName, phone, classId } = req.body;
@@ -67,8 +67,8 @@ router.post(
       if (classId) {
         const cls = await prisma.class.findUnique({ where: { id: classId } });
         if (!cls) return res.status(404).json({ error: 'Class not found' });
-        if (cls.classTeacherId) {
-          return res.status(400).json({ error: 'This class already has a teacher assigned' });
+        if (cls.classTeacherId && cls.assistantClassTeacherId) {
+          return res.status(400).json({ error: 'This class already has two class teachers assigned' });
         }
       }
 
@@ -257,11 +257,14 @@ router.post(
         });
 
         // Pre-assign as class teacher if invitation had a classId
+        // (second class teacher if the class already has one; skipped if both slots are taken)
         if (invitation.classId) {
-          await tx.class.update({
-            where: { id: invitation.classId },
-            data: { classTeacherId: newTeacher.id },
-          });
+          const cls = await tx.class.findUnique({ where: { id: invitation.classId } });
+          if (cls && !cls.classTeacherId) {
+            await tx.class.update({ where: { id: cls.id }, data: { classTeacherId: newTeacher.id } });
+          } else if (cls && !cls.assistantClassTeacherId) {
+            await tx.class.update({ where: { id: cls.id }, data: { assistantClassTeacherId: newTeacher.id } });
+          }
         }
 
         await tx.teacherInvitation.update({
@@ -906,6 +909,9 @@ router.get('/me', authenticate, async (req, res) => {
             classTeacherOf: {
               select: { id: true, name: true, level: true },
             },
+            assistantClassTeacherOf: {
+              select: { id: true, name: true, level: true },
+            },
             subjectTeachers: {
               select: {
                 classId: true,
@@ -920,6 +926,13 @@ router.get('/me', authenticate, async (req, res) => {
     });
 
     if (!user) return res.status(404).json({ message: 'User not found' });
+
+    // Second class teacher is treated as class teacher of that class
+    if (user.teacherProfile) {
+      const tp = user.teacherProfile;
+      tp.isAssistantClassTeacher = !tp.classTeacherOf && Boolean(tp.assistantClassTeacherOf);
+      if (!tp.classTeacherOf && tp.assistantClassTeacherOf) tp.classTeacherOf = tp.assistantClassTeacherOf;
+    }
 
     const needsTeachingSetup =
       user.role === 'TEACHER' &&

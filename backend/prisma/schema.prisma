@@ -112,6 +112,7 @@ model Teacher {
   isHeadOfTeachers Boolean @default(false) // can view all teachers' attendance
 
   classTeacherOf  Class?             @relation("ClassTeacher")
+  assistantClassTeacherOf Class?     @relation("AssistantClassTeacher") // second class teacher
   subjectTeachers SubjectTeacher[]
   attendances     TeacherAttendance[]
 
@@ -209,6 +210,9 @@ model Student {
   parent2Phone String?  // Second guardian phone — also grants parent portal access
   isActive    Boolean   @default(true)
   enrolledAt  DateTime  @default(now())
+  leftAt      DateTime? // archive: date the student left the school
+  leftReason  String?   // archive: why / where they went
+  lastClassName String? // archive: class they were in when they left
 
   classId String?
   class   Class?  @relation(fields: [classId], references: [id])
@@ -299,6 +303,9 @@ model Class {
 
   classTeacherId String?  @unique
   classTeacher   Teacher? @relation("ClassTeacher", fields: [classTeacherId], references: [id])
+  /// Optional second class teacher (same rights as the class teacher)
+  assistantClassTeacherId String?  @unique
+  assistantClassTeacher   Teacher? @relation("AssistantClassTeacher", fields: [assistantClassTeacherId], references: [id])
 
   students        Student[]
   subjectTeachers SubjectTeacher[]
@@ -1004,4 +1011,28 @@ model PayoutRequest {
   processedAt     DateTime?
 
   @@map("payout_requests")
+}
+
+// ─────────────────────────────────────────
+// SCHOOL SETTINGS (key/value, e.g. head teacher signature)
+// ─────────────────────────────────────────
+
+model SchoolSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+
+  @@map("school_settings")
+}
+
+// Records that default Class Score / Exams entries were created for a subject,
+// so a teacher deleting them is not undone on the next page load.
+model AssessmentDefaultSeed {
+  classId   String
+  termId    String
+  subjectId String
+  createdAt DateTime @default(now())
+
+  @@id([classId, termId, subjectId])
+  @@map("assessment_default_seeds")
 }

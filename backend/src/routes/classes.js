@@ -5,6 +5,15 @@ const { authenticate, authorize } = require('../middleware/auth');
 
 const router = Router();
 
+function teacherSummary(t) {
+  if (!t) return null;
+  return {
+    id: t.id,
+    name: `${t.user?.firstName ?? ''} ${t.user?.lastName ?? ''}`.trim(),
+    phone: t.user?.phone ?? null,
+  };
+}
+
 // All routes require authentication
 router.use(authenticate);
 
@@ -92,8 +101,11 @@ router.get('/', async (req, res) => {
           classTeacher: {
             include: { user: { select: { firstName: true, lastName: true, phone: true } } },
           },
+          assistantClassTeacher: {
+            include: { user: { select: { firstName: true, lastName: true, phone: true } } },
+          },
           students: { select: { id: true } },
-          _count: { select: { students: true } },
+          _count: { select: { students: { where: { isActive: true } } } },
         },
         orderBy: [
           { level: 'asc' },
@@ -110,13 +122,8 @@ router.get('/', async (req, res) => {
         level: c.level,
         section: c.section,
         studentCount: c._count.students,
-        classTeacher: c.classTeacher
-          ? {
-              id: c.classTeacher.id,
-              name: `${c.classTeacher.user.firstName} ${c.classTeacher.user.lastName}`,
-              phone: c.classTeacher.user.phone,
-            }
-          : null,
+        classTeacher: teacherSummary(c.classTeacher),
+        assistantClassTeacher: teacherSummary(c.assistantClassTeacher),
       })),
       pagination: {
         total,
@@ -144,6 +151,9 @@ router.get('/:id', async (req, res) => {
       where: { id },
       include: {
         classTeacher: {
+          include: { user: { select: { firstName: true, lastName: true, phone: true } } },
+        },
+        assistantClassTeacher: {
           include: { user: { select: { firstName: true, lastName: true, phone: true } } },
         },
         students: {
@@ -252,13 +262,8 @@ router.get('/:id', async (req, res) => {
       name: classData.name,
       level: classData.level,
       section: classData.section,
-      classTeacher: classData.classTeacher
-        ? {
-            id: classData.classTeacher.id,
-            name: `${classData.classTeacher.user.firstName} ${classData.classTeacher.user.lastName}`,
-            phone: classData.classTeacher.user.phone,
-          }
-        : null,
+      classTeacher: teacherSummary(classData.classTeacher),
+      assistantClassTeacher: teacherSummary(classData.assistantClassTeacher),
       students: classData.students.map((s) => ({
         id: s.id,
         name: `${s.firstName} ${s.lastName}`,
@@ -296,13 +301,14 @@ router.put(
     body('name').optional().notEmpty(),
     // null / '' clears class teacher; omit leaves unchanged
     body('classTeacherId').optional({ nullable: true }),
+    body('assistantClassTeacherId').optional({ nullable: true }),
   ],
   handleValidationErrors,
   authorize('ADMIN'),
   async (req, res) => {
     try {
       const { id } = req.params;
-      const { name, classTeacherId } = req.body;
+      const { name, classTeacherId, assistantClassTeacherId } = req.body;
 
       // Verify class exists
       const existingClass = await prisma.class.findUnique({ where: { id } });
@@ -314,34 +320,44 @@ router.put(
         ...(name && { name }),
       };
 
-      if (classTeacherId !== undefined) {
-        if (classTeacherId === null || classTeacherId === '') {
-          data.classTeacherId = null;
-        } else {
-          const teacher = await prisma.teacher.findUnique({
-            where: { id: classTeacherId },
-          });
-
-          if (!teacher) {
-            return res.status(404).json({ error: 'Teacher not found' });
-          }
-
-          // One class-teacher role per teacher (they may still teach subjects elsewhere)
-          const alreadyAssigned = await prisma.class.findFirst({
-            where: {
-              classTeacherId,
-              id: { not: id },
-            },
-          });
-
-          if (alreadyAssigned) {
-            return res.status(400).json({
-              error: `This teacher is already class teacher of ${alreadyAssigned.name}. Unassign them there first, or pick another teacher.`,
-            });
-          }
-
-          data.classTeacherId = classTeacherId;
+      // Two class-teacher slots per class. A teacher can hold one slot in one class
+      // (they may still teach subjects elsewhere).
+      async function resolveSlot(field, value) {
+        if (value === undefined) return null;
+        if (value === null || value === '') {
+          data[field] = null;
+          return null;
         }
+        const teacher = await prisma.teacher.findUnique({ where: { id: value } });
+        if (!teacher) return 'Teacher not found';
+        const elsewhere = await prisma.class.findFirst({
+          where: {
+            id: { not: id },
+            OR: [{ classTeacherId: value }, { assistantClassTeacherId: value }],
+          },
+        });
+        if (elsewhere) {
+          return `This teacher is already a class teacher of ${elsewhere.name}. Unassign them there first, or pick another teacher.`;
+        }
+        data[field] = value;
+        return null;
+      }
+
+      const err1 = await resolveSlot('classTeacherId', classTeacherId);
+      if (err1) return res.status(err1 === 'Teacher not found' ? 404 : 400).json({ error: err1 });
+      const err2 = await resolveSlot('assistantClassTeacherId', assistantClassTeacherId);
+      if (err2) return res.status(err2 === 'Teacher not found' ? 404 : 400).json({ error: err2 });
+
+      const finalMain = data.classTeacherId !== undefined ? data.classTeacherId : existingClass.classTeacherId;
+      const finalAssistant =
+        data.assistantClassTeacherId !== undefined ? data.assistantClassTeacherId : existingClass.assistantClassTeacherId;
+      if (finalMain && finalAssistant && finalMain === finalAssistant) {
+        return res.status(400).json({ error: 'Pick two different teachers for this class' });
+      }
+      // If the main slot is cleared while a second teacher remains, promote them to main
+      if (!finalMain && finalAssistant) {
+        data.classTeacherId = finalAssistant;
+        data.assistantClassTeacherId = null;
       }
 
       const updated = await prisma.class.update({
@@ -349,9 +365,12 @@ router.put(
         data,
         include: {
           classTeacher: {
-            include: { user: { select: { firstName: true, lastName: true } } },
+            include: { user: { select: { firstName: true, lastName: true, phone: true } } },
           },
-          _count: { select: { students: true } },
+          assistantClassTeacher: {
+            include: { user: { select: { firstName: true, lastName: true, phone: true } } },
+          },
+          _count: { select: { students: { where: { isActive: true } } } },
         },
       });
 
@@ -363,12 +382,8 @@ router.put(
           level: updated.level,
           section: updated.section,
           studentCount: updated._count.students,
-          classTeacher: updated.classTeacher
-            ? {
-                id: updated.classTeacher.id,
-                name: `${updated.classTeacher.user.firstName} ${updated.classTeacher.user.lastName}`,
-              }
-            : null,
+          classTeacher: teacherSummary(updated.classTeacher),
+          assistantClassTeacher: teacherSummary(updated.assistantClassTeacher),
         },
       });
     } catch (error) {

@@ -56,6 +56,7 @@ interface ClassData {
   level: string;
   section: string | null;
   classTeacher: { id: string; name: string; phone: string } | null;
+  assistantClassTeacher?: { id: string; name: string; phone: string } | null;
   students: Student[];
   subjects: Subject[];
   stats: ClassStats;
@@ -71,7 +72,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState<Tab>('overview');
-  const [assignTeacherOpen, setAssignTeacherOpen] = useState(false);
+  const [assignSlot, setAssignSlot] = useState<'main' | 'assistant' | null>(null);
   const [addStudentOpen, setAddStudentOpen] = useState(false);
   const [unassigning, setUnassigning] = useState(false);
 
@@ -128,71 +129,89 @@ export default function ClassDetail({ classId }: { classId: string }) {
               {classData.section && ` · Section ${classData.section}`}
             </p>
           </div>
-          {classData.classTeacher ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Link href={`/teachers/${classData.classTeacher.id}`} className="flex items-center gap-2.5 bg-white border border-gray-200 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 hover:bg-gray-50 transition-colors shadow-sm">
-                <div className="w-8 h-8 rounded-full bg-primary-100 flex items-center justify-center text-primary-700 font-bold text-sm">
-                  {classData.classTeacher.name.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase()}
+          <div className="flex flex-col items-start sm:items-end gap-2">
+            {([
+              { slot: 'main' as const, label: 'Class Teacher', teacher: classData.classTeacher },
+              { slot: 'assistant' as const, label: 'Second Class Teacher', teacher: classData.assistantClassTeacher ?? null },
+            ]).map(({ slot, label, teacher }) =>
+              teacher ? (
+                <div key={slot} className="flex flex-wrap items-center gap-2">
+                  <Link href={`/teachers/${teacher.id}`} className="flex items-center gap-2.5 bg-white border border-gray-200 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 hover:bg-gray-50 transition-colors shadow-sm">
+                    <div className="w-8 h-8 rounded-full bg-primary-100 flex items-center justify-center text-primary-700 font-bold text-sm">
+                      {teacher.name.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase()}
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500 font-medium">{label}</p>
+                      <p className="text-sm font-semibold text-gray-900">{teacher.name}</p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-gray-400" />
+                  </Link>
+                  {isAdmin && (
+                    <>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={<Pencil className="w-3.5 h-3.5" />}
+                        onClick={() => setAssignSlot(slot)}
+                      >
+                        Change
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<UserMinus className="w-3.5 h-3.5" />}
+                        disabled={unassigning}
+                        onClick={async () => {
+                          if (!window.confirm(`Unassign ${teacher.name} as ${label.toLowerCase()}?`)) return;
+                          setUnassigning(true);
+                          try {
+                            const token = localStorage.getItem('accessToken');
+                            const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/classes/${classId}`, {
+                              method: 'PUT',
+                              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                              body: JSON.stringify(slot === 'main' ? { classTeacherId: null } : { assistantClassTeacherId: null }),
+                            });
+                            const data = await res.json().catch(() => ({}));
+                            if (!res.ok) throw new Error(data.error || 'Failed to unassign');
+                            await fetchClassDetail();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Failed to unassign');
+                          } finally {
+                            setUnassigning(false);
+                          }
+                        }}
+                      >
+                        Unassign
+                      </Button>
+                    </>
+                  )}
                 </div>
-                <div>
-                  <p className="text-xs text-gray-500 font-medium">Class Teacher</p>
-                  <p className="text-sm font-semibold text-gray-900">{classData.classTeacher.name}</p>
-                </div>
-                <ChevronRight className="w-4 h-4 text-gray-400" />
-              </Link>
-              {isAdmin && (
-                <>
+              ) : slot === 'main' ? (
+                isAdmin ? (
                   <Button
+                    key={slot}
                     variant="secondary"
-                    size="sm"
-                    icon={<Pencil className="w-3.5 h-3.5" />}
-                    onClick={() => setAssignTeacherOpen(true)}
+                    icon={<UserPlus className="w-4 h-4" />}
+                    onClick={() => setAssignSlot('main')}
                   >
-                    Change
+                    Assign Teacher
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon={<UserMinus className="w-3.5 h-3.5" />}
-                    disabled={unassigning}
-                    onClick={async () => {
-                      if (!window.confirm(`Unassign ${classData.classTeacher?.name} as class teacher?`)) return;
-                      setUnassigning(true);
-                      try {
-                        const token = localStorage.getItem('accessToken');
-                        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/classes/${classId}`, {
-                          method: 'PUT',
-                          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-                          body: JSON.stringify({ classTeacherId: null }),
-                        });
-                        const data = await res.json().catch(() => ({}));
-                        if (!res.ok) throw new Error(data.error || 'Failed to unassign');
-                        await fetchClassDetail();
-                      } catch (err) {
-                        setError(err instanceof Error ? err.message : 'Failed to unassign');
-                      } finally {
-                        setUnassigning(false);
-                      }
-                    }}
-                  >
-                    Unassign
-                  </Button>
-                </>
-              )}
-            </div>
-          ) : (
-            isAdmin ? (
-              <Button
-                variant="secondary"
-                icon={<UserPlus className="w-4 h-4" />}
-                onClick={() => setAssignTeacherOpen(true)}
-              >
-                Assign Teacher
-              </Button>
-            ) : (
-              <span className="text-sm text-gray-400">No class teacher assigned</span>
-            )
-          )}
+                ) : (
+                  <span key={slot} className="text-sm text-gray-400">No class teacher assigned</span>
+                )
+              ) : isAdmin && classData.classTeacher ? (
+                <Button
+                  key={slot}
+                  variant="ghost"
+                  size="sm"
+                  icon={<UserPlus className="w-3.5 h-3.5" />}
+                  onClick={() => setAssignSlot('assistant')}
+                >
+                  Add second class teacher
+                </Button>
+              ) : null
+            )}
+          </div>
         </div>
       </div>
 
@@ -268,12 +287,17 @@ export default function ClassDetail({ classId }: { classId: string }) {
       {activeTab === 'performance' && <PerformanceTab stats={classData.stats} />}
 
       <AssignTeacherModal
-        isOpen={assignTeacherOpen}
+        isOpen={assignSlot !== null}
         classId={classId}
         className={classData.name}
-        currentTeacherId={classData.classTeacher?.id ?? null}
-        onClose={() => setAssignTeacherOpen(false)}
-        onSuccess={() => { setAssignTeacherOpen(false); fetchClassDetail(); }}
+        slot={assignSlot ?? 'main'}
+        currentTeacherId={
+          assignSlot === 'assistant'
+            ? classData.assistantClassTeacher?.id ?? null
+            : classData.classTeacher?.id ?? null
+        }
+        onClose={() => setAssignSlot(null)}
+        onSuccess={() => { setAssignSlot(null); fetchClassDetail(); }}
       />
 
       <AddStudentModal
@@ -749,6 +773,7 @@ function AssignTeacherModal({
   isOpen,
   classId,
   className,
+  slot,
   currentTeacherId,
   onClose,
   onSuccess,
@@ -756,6 +781,7 @@ function AssignTeacherModal({
   isOpen: boolean;
   classId: string;
   className: string;
+  slot: 'main' | 'assistant';
   currentTeacherId: string | null;
   onClose: () => void;
   onSuccess: () => void;
@@ -806,7 +832,7 @@ function AssignTeacherModal({
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/classes/${classId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ classTeacherId: selected }),
+        body: JSON.stringify(slot === 'main' ? { classTeacherId: selected } : { assistantClassTeacherId: selected }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to assign teacher');
@@ -829,7 +855,7 @@ function AssignTeacherModal({
     <Modal
       isOpen={isOpen}
       onClose={handleClose}
-      title={`${currentTeacherId ? 'Change' : 'Assign'} Class Teacher — ${className}`}
+      title={`${currentTeacherId ? 'Change' : 'Assign'} ${slot === 'main' ? 'Class Teacher' : 'Second Class Teacher'} — ${className}`}
       size="md"
       footer={
         <>
@@ -844,7 +870,7 @@ function AssignTeacherModal({
         {error && <Alert type="error" message={error} onDismiss={() => setError('')} />}
 
         <p className="text-sm text-gray-600">
-          A teacher can be class teacher of only one class, but may still teach subjects in other classes.
+          A class can have two class teachers with the same access. A teacher can be class teacher of only one class, but may still teach subjects in other classes.
         </p>
 
         <div className="relative">

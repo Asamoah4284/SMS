@@ -34,6 +34,29 @@ async function getTeacherAccess(userId) {
   });
 }
 
+/**
+ * Which classes' students a user may see.
+ * null = everything (admins, head of teachers); [] = nothing.
+ * Teachers see only the classes they are class teacher of or teach a subject in.
+ */
+async function visibleClassIds(req) {
+  if (req.user.role === 'ADMIN') return null;
+  if (req.user.role !== 'TEACHER') return [];
+  const teacher = await prisma.teacher.findUnique({
+    where: { userId: req.user.id },
+    include: {
+      classTeacherOf: { select: { id: true } },
+      subjectTeachers: { select: { classId: true } },
+    },
+  });
+  if (!teacher) return [];
+  if (teacher.isHeadOfTeachers) return null;
+  const ids = new Set(teacher.subjectTeachers.map((st) => st.classId));
+  if (teacher.classTeacherOf) ids.add(teacher.classTeacherOf.id);
+  if (teacher.assistantClassTeacherOf) ids.add(teacher.assistantClassTeacherOf.id);
+  return [...ids];
+}
+
 /** Teachers may edit students in classes they teach (class or subject teacher). */
 async function assertCanEditStudent(req, student) {
   if (req.user.role === 'ADMIN') return { ok: true };
@@ -102,7 +125,15 @@ router.get('/', async (req, res) => {
     const { classId, search, isActive } = req.query;
 
     const where = {};
-    if (classId) where.classId = classId;
+    const allowed = await visibleClassIds(req);
+    if (allowed) {
+      if (classId && !allowed.includes(classId)) {
+        return res.json({ data: [], meta: { total: 0, page, limit, pages: 0 } });
+      }
+      where.classId = classId ? classId : { in: allowed };
+    } else if (classId) {
+      where.classId = classId;
+    }
     if (isActive !== undefined) where.isActive = isActive === 'true';
     if (search) {
       where.OR = [
@@ -301,9 +332,134 @@ router.post('/', authorize('ADMIN', 'TEACHER'), async (req, res) => {
   }
 });
 
+// ─── Former students archive ─────────────────────────────────────────────────
+// GET /students/archive?search=&page=&limit=  (admin / head of teachers)
+router.get('/archive', async (req, res) => {
+  try {
+    if ((await visibleClassIds(req)) !== null) return res.status(403).json({ message: 'Access denied' });
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(200, parseInt(req.query.limit) || 50);
+    const search = String(req.query.search || '').trim();
+    const where = {
+      isActive: false,
+      ...(search && {
+        OR: [
+          { firstName: { contains: search, mode: 'insensitive' } },
+          { lastName: { contains: search, mode: 'insensitive' } },
+          { studentId: { contains: search, mode: 'insensitive' } },
+          { lastClassName: { contains: search, mode: 'insensitive' } },
+        ],
+      }),
+    };
+    const [total, rows] = await Promise.all([
+      prisma.student.count({ where }),
+      prisma.student.findMany({
+        where,
+        skip: (page - 1) * limit,
+        take: limit,
+        orderBy: [{ leftAt: { sort: 'desc', nulls: 'last' } }, { lastName: 'asc' }],
+        include: {
+          class: { select: { id: true, name: true } },
+          parent: { include: { user: { select: { firstName: true, lastName: true, phone: true } } } },
+          promotionDecisions: {
+            where: { action: 'WITHDRAW' },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: { createdAt: true, note: true, batch: { select: { sourceClass: { select: { name: true } } } } },
+          },
+        },
+      }),
+    ]);
+    const data = rows.map((s) => {
+      const primary = primaryGuardianDisplay(s);
+      const wd = s.promotionDecisions?.[0];
+      return {
+        id: s.id,
+        studentId: s.studentId,
+        firstName: s.firstName,
+        lastName: s.lastName,
+        gender: s.gender,
+        dateOfBirth: s.dateOfBirth,
+        enrolledAt: s.enrolledAt,
+        leftAt: s.leftAt ?? wd?.createdAt ?? null,
+        leftReason: s.leftReason ?? wd?.note ?? null,
+        lastClassName: s.lastClassName ?? s.class?.name ?? wd?.batch?.sourceClass?.name ?? null,
+        parentName: primary.name,
+        parentPhone: primary.phone,
+      };
+    });
+    res.json({ data, meta: { total, page, limit, pages: Math.ceil(total / limit) } });
+  } catch (err) {
+    console.error('GET /students/archive', err);
+    res.status(500).json({ message: 'Failed to load former students' });
+  }
+});
+
+// POST /students/:id/archive  { leftAt?, leftReason? } — mark as left the school (admin)
+router.post('/:id/archive', authorize('ADMIN'), async (req, res) => {
+  try {
+    const student = await prisma.student.findUnique({
+      where: { id: req.params.id },
+      include: { class: { select: { id: true, name: true } } },
+    });
+    if (!student) return res.status(404).json({ message: 'Student not found' });
+    if (!student.isActive) return res.status(400).json({ message: 'Student is already in the archive' });
+    const leftAt = req.body?.leftAt ? new Date(req.body.leftAt) : new Date();
+    if (Number.isNaN(leftAt.getTime())) return res.status(400).json({ message: 'Invalid date left' });
+    await prisma.student.update({
+      where: { id: student.id },
+      data: {
+        isActive: false,
+        leftAt,
+        leftReason: String(req.body?.leftReason || '').trim() || null,
+        lastClassName: student.class?.name ?? student.lastClassName ?? null,
+        classId: null,
+      },
+    });
+    if (student.classId) await renumberClassStudentIds(prisma, student.classId);
+    res.json({ message: `${student.firstName} ${student.lastName} moved to former students` });
+  } catch (err) {
+    console.error('POST /students/:id/archive', err);
+    res.status(500).json({ message: 'Failed to archive student' });
+  }
+});
+
+// POST /students/:id/restore  { classId } — bring a former student back (admin)
+router.post('/:id/restore', authorize('ADMIN'), async (req, res) => {
+  try {
+    const { classId } = req.body || {};
+    if (!classId) return res.status(400).json({ message: 'Choose the class to return the student to' });
+    const [student, cls] = await Promise.all([
+      prisma.student.findUnique({ where: { id: req.params.id } }),
+      prisma.class.findUnique({ where: { id: classId } }),
+    ]);
+    if (!student) return res.status(404).json({ message: 'Student not found' });
+    if (!cls) return res.status(404).json({ message: 'Class not found' });
+    const prevClassId = student.classId;
+    await prisma.student.update({
+      where: { id: student.id },
+      data: { isActive: true, classId, leftAt: null, leftReason: null },
+    });
+    await renumberClassStudentIds(prisma, classId);
+    if (prevClassId && prevClassId !== classId) await renumberClassStudentIds(prisma, prevClassId);
+    res.json({ message: `${student.firstName} ${student.lastName} restored to ${cls.name}` });
+  } catch (err) {
+    console.error('POST /students/:id/restore', err);
+    res.status(500).json({ message: 'Failed to restore student' });
+  }
+});
+
 // ─── GET /students/:id ───────────────────────────────────────────────────────
 router.get('/:id', async (req, res) => {
   try {
+    const allowed = await visibleClassIds(req);
+    if (allowed) {
+      const basic = await prisma.student.findUnique({ where: { id: req.params.id }, select: { classId: true } });
+      if (!basic) return res.status(404).json({ message: 'Student not found' });
+      if (!basic.classId || !allowed.includes(basic.classId)) {
+        return res.status(403).json({ message: 'This student is not in any of your classes' });
+      }
+    }
     const student = await prisma.student.findUnique({
       where: { id: req.params.id },
       include: {
@@ -450,6 +606,9 @@ router.put('/:id', authorize('ADMIN', 'TEACHER'), async (req, res) => {
       parentPhone,
       parent2Name,
       parent2Phone,
+      leftAt,
+      leftReason,
+      lastClassName,
     } = req.body;
 
     const existing = await prisma.student.findUnique({ where: { id: req.params.id } });
@@ -459,7 +618,7 @@ router.put('/:id', authorize('ADMIN', 'TEACHER'), async (req, res) => {
     if (!gate.ok) return res.status(gate.status).json({ message: gate.message });
 
     const isTeacher = req.user.role === 'TEACHER';
-    if (isTeacher && (classId !== undefined || isActive !== undefined)) {
+    if (isTeacher && (classId !== undefined || isActive !== undefined || leftAt !== undefined || leftReason !== undefined || lastClassName !== undefined)) {
       return res.status(403).json({
         message: 'Only administrators can change class assignment or active status',
       });
@@ -503,9 +662,21 @@ router.put('/:id', authorize('ADMIN', 'TEACHER'), async (req, res) => {
       }
     }
 
+    // Deactivating via the edit form = left school (shows in Former Students)
+    let archiveData = {};
+    if (isActive === false && existing.isActive) {
+      const cls = existing.classId
+        ? await prisma.class.findUnique({ where: { id: existing.classId }, select: { name: true } })
+        : null;
+      archiveData = { leftAt: existing.leftAt ?? new Date(), lastClassName: cls?.name ?? existing.lastClassName ?? null };
+    } else if (isActive === true && !existing.isActive) {
+      archiveData = { leftAt: null, leftReason: null };
+    }
+
     const updated = await prisma.student.update({
       where: { id: req.params.id },
       data: {
+        ...archiveData,
         ...(fullFirst !== undefined && { firstName: fullFirst }),
         ...(lastName !== undefined && { lastName }),
         ...(dateOfBirth !== undefined && { dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : null }),
@@ -518,6 +689,9 @@ router.put('/:id', authorize('ADMIN', 'TEACHER'), async (req, res) => {
         ...g1Data,
         ...(parent2Name !== undefined && { parent2Name: parent2Name || null }),
         ...(normParent2Phone !== undefined && { parent2Phone: normParent2Phone }),
+        ...(leftAt !== undefined && { leftAt: leftAt ? new Date(leftAt) : null }),
+        ...(leftReason !== undefined && { leftReason: String(leftReason || '').trim() || null }),
+        ...(lastClassName !== undefined && { lastClassName: String(lastClassName || '').trim() || null }),
       },
       include: { class: { select: { id: true, name: true } } },
     });

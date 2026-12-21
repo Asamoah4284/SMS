@@ -496,6 +496,7 @@ router.delete('/:id', authorize('ADMIN'), async (req, res) => {
 
     await prisma.$transaction(async (tx) => {
       await tx.class.updateMany({ where: { classTeacherId: id }, data: { classTeacherId: null } });
+      await tx.class.updateMany({ where: { assistantClassTeacherId: id }, data: { assistantClassTeacherId: null } });
       await tx.subjectTeacher.deleteMany({ where: { teacherId: id } });
       await tx.teacherAttendance.deleteMany({ where: { teacherId: id } });
       await tx.permissionRequest.deleteMany({ where: { userId } });

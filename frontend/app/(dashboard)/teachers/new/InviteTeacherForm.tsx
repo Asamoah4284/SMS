@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Input } from '@/components/ui';
 import { CheckCircle2 } from 'lucide-react';
 
-type ClassOption = { id: string; name: string; hasTeacher: boolean };
+type ClassOption = { id: string; name: string; hasTeacher: boolean; isFull: boolean };
 
 type InviteResult = {
   staffId: string;
@@ -43,10 +43,12 @@ export default function InviteTeacherForm() {
       })
       .then((d) => {
         setClasses(
-          (d.classes ?? []).map((c: { id: string; name: string; classTeacher: unknown }) => ({
+          (d.classes ?? []).map((c: { id: string; name: string; classTeacher: unknown; assistantClassTeacher?: unknown }) => ({
             id: c.id,
             name: c.name,
             hasTeacher: Boolean(c.classTeacher),
+            // Two class teachers per class
+            isFull: Boolean(c.classTeacher) && Boolean(c.assistantClassTeacher),
           }))
         );
       })
@@ -57,7 +59,7 @@ export default function InviteTeacherForm() {
   }, [apiBaseUrl, isClassTeacher, classes.length]);
 
   const availableClasses = useMemo(
-    () => classes.filter((c) => !c.hasTeacher),
+    () => classes.filter((c) => !c.isFull),
     [classes]
   );
 
@@ -214,7 +216,7 @@ export default function InviteTeacherForm() {
               </p>
             ) : availableClasses.length === 0 ? (
               <p className="text-sm text-warning-700 bg-warning-50 rounded-lg px-3 py-2">
-                All classes already have teachers assigned
+                All classes already have two class teachers
               </p>
             ) : (
               <div>
@@ -229,7 +231,7 @@ export default function InviteTeacherForm() {
                   <option value="">Choose a class...</option>
                   {availableClasses.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
+                      {c.name}{c.hasTeacher ? ' (as second class teacher)' : ''}
                     </option>
                   ))}
                 </select>

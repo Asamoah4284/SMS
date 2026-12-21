@@ -7,11 +7,12 @@ import { useRouter } from 'next/navigation';
 import { Alert, Badge, Button, Modal } from '@/components/ui';
 import { getGrade, classLevelLabels } from '@/lib/theme';
 import { useUser } from '@/lib/UserContext';
+import { ArchiveStudentModal } from '../archive/ArchiveModals';
 import {
   GraduationCap, Calendar, MapPin, Phone, Users,
   CheckCircle2, UserX, Clock, AlertCircle,
   BookOpen, Banknote, UserCheck, TrendingUp,
-  ChevronRight, Hash, ExternalLink, Plus, Loader2, Save, Trash2,
+  ChevronRight, Hash, ExternalLink, Plus, Loader2, Save, Trash2, Archive,
   ImageIcon, FileImage, Pencil, Briefcase,
 } from 'lucide-react';
 
@@ -114,6 +115,7 @@ export default function StudentDetail({ studentId }: { studentId: string }) {
   const [activeTab, setActiveTab] = useState<Tab>('overview');
   const [editModal, setEditModal] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
 
@@ -200,6 +202,19 @@ export default function StudentDetail({ studentId }: { studentId: string }) {
             <Button variant="primary" size="sm" onClick={() => setEditModal(true)}>
               <Pencil className="w-4 h-4" /> Edit student
             </Button>
+            {isAdmin && student.isActive && (
+              <Button variant="secondary" size="sm" onClick={() => setArchiveOpen(true)}>
+                <Archive className="w-4 h-4" /> Left school
+              </Button>
+            )}
+            {isAdmin && !student.isActive && (
+              <Link
+                href="/students/archive"
+                className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 hover:text-gray-900 px-3 py-1.5 rounded-lg border border-gray-200 bg-white"
+              >
+                <Archive className="w-4 h-4" /> Former Students
+              </Link>
+            )}
             {isAdmin && (
               <Button
                 variant="secondary"
@@ -246,7 +261,7 @@ export default function StudentDetail({ studentId }: { studentId: string }) {
                           : 'bg-gray-50 text-gray-700 border-gray-200'
                       }`}
                     >
-                      {student.isActive ? 'Active' : 'Inactive'}
+                      {student.isActive ? 'Active' : 'Left school'}
                     </span>
                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border bg-gray-50 text-gray-700 border-gray-200">
                       {student.gender === 'MALE' ? 'Male' : 'Female'}
@@ -421,6 +436,16 @@ export default function StudentDetail({ studentId }: { studentId: string }) {
             onCancel={() => setEditModal(false)}
           />
         </Modal>
+      )}
+
+      {isAdmin && student.isActive && (
+        <ArchiveStudentModal
+          isOpen={archiveOpen}
+          studentId={student.id}
+          studentName={fullName}
+          onClose={() => setArchiveOpen(false)}
+          onDone={() => { setArchiveOpen(false); fetchStudent(); }}
+        />
       )}
 
       {isAdmin && (

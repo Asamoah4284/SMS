@@ -111,6 +111,7 @@ export function ReportCardView({
   );
   const nextTerm = formatDateLabel(data.nextTermBegins, data.nextTermBeginsLabel);
   const daysPresent = data.daysPresent ?? data.attendance.PRESENT + data.attendance.LATE;
+  const signatureSrc = `${process.env.NEXT_PUBLIC_API_URL ?? ''}/schools/signature`;
 
   const totals = data.totals ?? {
     classScore: data.results.reduce((s, r) => s + (r.classScore ?? 0), 0),
@@ -231,32 +232,36 @@ export function ReportCardView({
 
       {/* Comments */}
       <h2 className="rc-section-title rc-section-title-spaced">COMMENTS AND REMARKS</h2>
-      <div className="rc-comments">
-        <div className="rc-comment-block">
-          <p className="rc-comment-label">CONDUCT :</p>
-          <p className="rc-comment-value">{data.conduct?.toUpperCase() || '—'}</p>
-        </div>
-        <div className="rc-comment-block">
-          <p className="rc-comment-label">INTEREST :</p>
-          <p className="rc-comment-value">{data.interest?.toUpperCase() || '—'}</p>
-        </div>
-        <div className="rc-comment-block rc-comment-wide">
-          <p className="rc-comment-label">TEACHER&apos;S REMARKS :</p>
-          <p className="rc-comment-value">{data.teacherRemarks || '—'}</p>
-          <div className="rc-signature">
-            <span>Class Teacher: {displayTeacher}</span>
-            <span className="rc-signature-line">Signature</span>
-          </div>
-        </div>
-        <div className="rc-comment-block rc-comment-wide">
-          <p className="rc-comment-label">HEADTEACHER&apos;S REMARKS :</p>
-          <p className="rc-comment-value">{data.headmasterRemarks || '—'}</p>
-          <div className="rc-signature">
-            <span>Head Teacher</span>
-            <span className="rc-signature-line">Signature</span>
-          </div>
-        </div>
-      </div>
+      <table className="rc-comments-table">
+        <tbody>
+          <tr>
+            <th className="rc-c-label">CONDUCT :</th>
+            <td className="rc-c-value">{data.conduct?.toUpperCase() || '—'}</td>
+            <th className="rc-c-sign-head">HEAD TEACHER&apos;S SIGNATURE</th>
+          </tr>
+          <tr>
+            <th className="rc-c-label">INTEREST :</th>
+            <td className="rc-c-value">{data.interest?.toUpperCase() || '—'}</td>
+            <td className="rc-c-sign" rowSpan={3}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={signatureSrc} alt="Head teacher's signature" className="rc-signature-img" />
+            </td>
+          </tr>
+          <tr>
+            <th className="rc-c-label">TEACHER&apos;S REMARKS :</th>
+            <td className="rc-c-value">
+              {data.teacherRemarks?.toUpperCase() || '—'}
+              {displayTeacher && displayTeacher !== '—' && (
+                <span className="rc-c-by">Class teacher: {displayTeacher}</span>
+              )}
+            </td>
+          </tr>
+          <tr>
+            <th className="rc-c-label">HEADTEACHER&apos;S REMARKS :</th>
+            <td className="rc-c-value">{data.headmasterRemarks?.toUpperCase() || '—'}</td>
+          </tr>
+        </tbody>
+      </table>
 
       {data.aggregate != null && (
         <p className="rc-footer-note">
@@ -365,6 +370,36 @@ export function ReportCardPrintStyles() {
       .rc-td-total { font-weight: 800; color: #1e3a5f; }
       .rc-totals-row td { background: #f1f5f9; }
       .rc-empty { padding: 16px !important; color: #64748b; font-style: italic; }
+      .rc-comments-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.78rem;
+        margin-top: 8px;
+      }
+      .rc-comments-table th, .rc-comments-table td {
+        border: 1px solid #94a3b8;
+        padding: 7px 8px;
+        vertical-align: middle;
+      }
+      .rc-c-label {
+        width: 22%;
+        text-align: left;
+        font-size: 0.68rem;
+        font-weight: 800;
+        color: #1e3a5f;
+        letter-spacing: 0.03em;
+      }
+      .rc-c-value { color: #0f172a; font-weight: 500; }
+      .rc-c-by { display: block; margin-top: 3px; font-size: 0.66rem; color: #64748b; font-weight: 400; }
+      .rc-c-sign-head {
+        width: 20%;
+        text-align: center;
+        font-size: 0.64rem;
+        font-weight: 800;
+        color: #1e3a5f;
+      }
+      .rc-c-sign { text-align: center; }
+      .rc-signature-img { max-width: 120px; max-height: 56px; object-fit: contain; display: inline-block; }
       .rc-comments {
         display: grid;
         grid-template-columns: 1fr 1fr;

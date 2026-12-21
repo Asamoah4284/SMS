@@ -12,6 +12,7 @@ import {
   AlertTriangle, BookOpen, Trash2,
   Plus, Search, Users, UserCheck, ArrowRight,
 } from 'lucide-react';
+import { useUser } from '@/lib/UserContext';
 
 interface Teacher {
   id: string;
@@ -95,6 +96,7 @@ function StatCard({
 }
 
 export default function TeachersPage() {
+  const { isAdmin } = useUser();
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -146,7 +148,7 @@ export default function TeachersPage() {
   }, [teachers, search, statusFilter]);
 
   return (
-    <AdminOnly>
+    <AdminOnly allowHeadOfTeachers>
     <div className="px-5 py-6 sm:px-8 max-w-[1600px] mx-auto animate-fade-in space-y-6">
       {/* Header */}
       <div className="rounded-2xl border border-gray-200 bg-white shadow-sm p-6 sm:p-8">
@@ -164,13 +166,15 @@ export default function TeachersPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2 shrink-0">
-            <Button
-              variant="secondary"
-              icon={<Upload className="w-4 h-4" />}
-              onClick={() => setBulkOpen(true)}
-            >
-              Bulk import
-            </Button>
+            {isAdmin && (
+              <Button
+                variant="secondary"
+                icon={<Upload className="w-4 h-4" />}
+                onClick={() => setBulkOpen(true)}
+              >
+                Bulk import
+              </Button>
+            )}
             <Link href="/teachers/new">
               <Button icon={<Plus className="w-4 h-4" />}>Add teacher</Button>
             </Link>
@@ -371,6 +375,7 @@ function TeacherDeleteButton({
   teacher: Teacher;
   onDeleted: () => void;
 }) {
+  const { isAdmin } = useUser();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
@@ -396,6 +401,8 @@ function TeacherDeleteButton({
   };
 
   if (teacher.invitation) return null;
+
+  if (!isAdmin) return null;
 
   return (
     <>

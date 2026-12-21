@@ -35,6 +35,9 @@ async function fetchReportCardData(studentId, termId, opts = {}) {
           classTeacher: {
             include: { user: { select: { firstName: true, lastName: true } } },
           },
+          assistantClassTeacher: {
+            include: { user: { select: { firstName: true, lastName: true } } },
+          },
         },
       },
       parent: { include: { user: { select: { firstName: true, lastName: true, phone: true } } } },
@@ -45,11 +48,9 @@ async function fetchReportCardData(studentId, termId, opts = {}) {
   const term = await prisma.term.findUnique({ where: { id: termId } });
   if (!term) return { ok: false, status: 404, message: 'Term not found' };
 
-  if (requirePublished && student.classId) {
-    const termResult = await prisma.termResult.findUnique({
-      where: { classId_termId: { classId: student.classId, termId } },
-    });
-    if (!termResult?.isPublished) {
+  if (requirePublished) {
+    const published = await publishedTermIdsForStudent(student.id, student.classId, [termId]);
+    if (!published.has(termId)) {
       return { ok: false, status: 403, message: 'Results not yet published' };
     }
   }
@@ -121,9 +122,11 @@ async function fetchReportCardData(studentId, termId, opts = {}) {
         name: `${student.firstName} ${student.lastName}`.trim(),
         gender: student.gender,
         className: student.class?.name ?? null,
-        classTeacher: student.class?.classTeacher
-          ? `${student.class.classTeacher.user.firstName} ${student.class.classTeacher.user.lastName}`
-          : null,
+        classTeacher:
+          [student.class?.classTeacher, student.class?.assistantClassTeacher]
+            .filter(Boolean)
+            .map((t) => `${t.user.firstName} ${t.user.lastName}`)
+            .join(' & ') || null,
         parentName: student.parent
           ? `${student.parent.user.firstName} ${student.parent.user.lastName}`
           : student.parentName,
@@ -156,4 +159,29 @@ async function fetchReportCardData(studentId, termId, opts = {}) {
   };
 }
 
-module.exports = { fetchReportCardData, academicYearLabel, formatLongDate };
+/**
+ * Terms whose results are published for this student. Checks the student's current
+ * class and every class they were assessed in (so last year's report stays visible
+ * after promotion).
+ */
+async function publishedTermIdsForStudent(studentId, currentClassId, termIds) {
+  const scored = await prisma.assessmentScore.findMany({
+    where: { studentId, ...(termIds ? { assessment: { termId: { in: termIds } } } : {}) },
+    select: { assessment: { select: { classId: true } } },
+    distinct: ['assessmentId'],
+  });
+  const classIds = new Set(scored.map((s) => s.assessment.classId));
+  if (currentClassId) classIds.add(currentClassId);
+  if (classIds.size === 0) return new Set();
+  const published = await prisma.termResult.findMany({
+    where: {
+      isPublished: true,
+      classId: { in: [...classIds] },
+      ...(termIds ? { termId: { in: termIds } } : {}),
+    },
+    select: { termId: true },
+  });
+  return new Set(published.map((p) => p.termId));
+}
+
+module.exports = { fetchReportCardData, academicYearLabel, formatLongDate, publishedTermIdsForStudent };

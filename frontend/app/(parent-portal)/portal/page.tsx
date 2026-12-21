@@ -13,6 +13,7 @@ import {
   TrendingUp,
   Megaphone,
 } from 'lucide-react';
+import { PaymentDetails } from '@/components/payments/PaymentDetails';
 
 interface StudentInfo {
   id: string;
@@ -356,6 +357,8 @@ export default function PortalPage() {
           )}
         </div>
       </div>
+
+      <PaymentDetails childName={`${student.firstName} ${student.lastName}`} />
 
       {/* Results */}
       <div className="bg-white border border-gray-200 rounded-2xl overflow-hidden">

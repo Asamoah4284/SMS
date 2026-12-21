@@ -38,12 +38,13 @@ export const appName =
   'DASE';
 
 export const schoolConfig = {
-  name: appName,
+  /** Full school name (report cards, letters) */
+  name: process.env.NEXT_PUBLIC_SCHOOL_FULL_NAME || 'Deacons Academy Foundation School of Excellence',
   logo: process.env.NEXT_PUBLIC_SCHOOL_LOGO || '/images/logo.png',
   motto: process.env.NEXT_PUBLIC_SCHOOL_MOTTO || 'Excellence in Education',
-  address: process.env.NEXT_PUBLIC_SCHOOL_ADDRESS || '',
-  phone: process.env.NEXT_PUBLIC_SCHOOL_PHONE || '',
-  email: process.env.NEXT_PUBLIC_SCHOOL_EMAIL || '',
+  address: process.env.NEXT_PUBLIC_SCHOOL_ADDRESS || 'GE-347-1750, DOME PILLAR 2',
+  phone: process.env.NEXT_PUBLIC_SCHOOL_PHONE || '0201161031 | 050 877 0326',
+  email: process.env.NEXT_PUBLIC_SCHOOL_EMAIL || 'info@deaconsacademygh.com',
   levels:
     process.env.NEXT_PUBLIC_SCHOOL_LEVELS ||
     'Crèche/Nursery, Kindergarten (KG), Lower Primary, Upper Primary, JHS',

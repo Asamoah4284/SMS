@@ -48,10 +48,12 @@ async function notifyClassStaff(classId, { title, message, type, excludeUserId }
       where: { id: classId },
       select: {
         classTeacher: { select: { userId: true } },
+        assistantClassTeacher: { select: { userId: true } },
         subjectTeachers: { select: { teacher: { select: { userId: true } } } },
       },
     });
     if (cls?.classTeacher?.userId) userIds.add(cls.classTeacher.userId);
+    if (cls?.assistantClassTeacher?.userId) userIds.add(cls.assistantClassTeacher.userId);
     cls?.subjectTeachers?.forEach((st) => {
       if (st.teacher?.userId) userIds.add(st.teacher.userId);
     });

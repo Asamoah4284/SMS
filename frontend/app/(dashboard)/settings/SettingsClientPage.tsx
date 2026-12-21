@@ -23,6 +23,90 @@ const PREF_KEYS = {
   email: 'edutrack_notify_email',
 } as const;
 
+// ─── Head teacher's signature (report cards) ──────────────────────────────────
+
+function SignatureCard() {
+  const [version, setVersion] = useState(() => Date.now());
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const upload = async (file: File) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append('signature', file);
+      const res = await fetch(`${API}/schools/signature`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${getToken()}` },
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || 'Upload failed');
+      setVersion(Date.now());
+      setMsg({ type: 'success', text: 'Signature updated. New report cards will use it.' });
+    } catch (e) {
+      setMsg({ type: 'error', text: e instanceof Error ? e.message : 'Upload failed' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reset = async () => {
+    if (!confirm('Go back to the default signature?')) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch(`${API}/schools/signature`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${getToken()}` },
+      });
+      if (!res.ok) throw new Error('Reset failed');
+      setVersion(Date.now());
+      setMsg({ type: 'success', text: 'Signature reset to default.' });
+    } catch (e) {
+      setMsg({ type: 'error', text: e instanceof Error ? e.message : 'Reset failed' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-6 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+      <div className="px-5 py-4 border-b border-gray-100">
+        <h2 className="font-semibold text-gray-900">Head Teacher&apos;s Signature</h2>
+        <p className="text-sm text-gray-500 mt-0.5">Printed on every report card. Use a clear photo or scan on a white background (PNG or JPG).</p>
+      </div>
+      <div className="p-5 space-y-4">
+        {msg && <Alert type={msg.type} message={msg.text} onDismiss={() => setMsg(null)} />}
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="w-48 h-20 border border-gray-200 rounded-xl bg-white flex items-center justify-center overflow-hidden">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={`${API}/schools/signature?t=${version}`} alt="Head teacher's signature" className="max-w-full max-h-full object-contain" />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <label className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-medium cursor-pointer bg-primary-600 text-white hover:bg-primary-700 ${busy ? 'opacity-60 pointer-events-none' : ''}`}>
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <Edit2 size={14} />}
+              Upload new signature
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) upload(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            <Button variant="ghost" size="sm" onClick={reset} disabled={busy}>Use default</Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 function SettingsClientPageInner() {
@@ -218,6 +302,8 @@ function SettingsClientPageInner() {
                 </div>
               )}
             </div>
+
+            <SignatureCard />
 
             {termModal !== null && (
               <TermModal

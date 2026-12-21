@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useUser } from "@/lib/UserContext";
-import { schoolConfig } from "@/lib/theme";
+import { appName } from "@/lib/theme";
 import {
   Home,
   Users,
@@ -67,12 +67,13 @@ export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
         // Admin, and class teachers (backend restricts them to their own class)
         ...(isAdmin || isClassTeacher ? [{ name: "Add New Student", href: "/students/new" }] : []),
         { name: "Student List", href: "/students" },
+        ...(isAdmin || isHeadOfTeachers ? [{ name: "Former Students", href: "/students/archive" }] : []),
       ],
     },
     {
       name: "Teachers",
       icon: Users,
-      adminOnly: true, // teachers can't manage teachers
+      adminOnly: !isHeadOfTeachers, // admins + Head of Teachers manage teachers
       children: [
         { name: "Add New Teacher", href: "/teachers/new" },
         { name: "Teacher List", href: "/teachers" },
@@ -113,7 +114,7 @@ export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
     { name: "Certificate", href: "/certificate", icon: Award, adminOnly: true },
     { name: "Admins", href: "/admins", icon: ShieldCheck, adminOnly: true },
     { name: "Settings", href: "/settings", icon: Settings, adminOnly: true },
-  ], [isAdmin, isClassTeacher, myClassId]);
+  ], [isAdmin, isClassTeacher, isHeadOfTeachers, myClassId]);
 
   // Filter based on role
   const navItems = useMemo(() => {
@@ -154,11 +155,11 @@ export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
         <Link href="/" className="flex items-center gap-3 outline-none focus:ring-2 focus:ring-blue-500 rounded px-1 transition-opacity hover:opacity-80">
           <div className="w-7 h-7 bg-blue-600 rounded-lg flex items-center justify-center shadow-sm">
             <span className="text-white font-bold text-base tracking-tight">
-              {schoolConfig.name.charAt(0).toUpperCase()}
+              {appName.charAt(0).toUpperCase()}
             </span>
           </div>
           <h1 className="font-bold text-lg tracking-tight text-gray-900">
-            {schoolConfig.name}
+            {appName}
           </h1>
         </Link>
         <button
